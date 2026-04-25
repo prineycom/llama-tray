@@ -187,19 +187,33 @@ const MENU = {
 };
 const ORDER = ['status','sep1','start','stop','restart','sep2','webui','log','cfg','reload','sepM','models','sep3','exit'];
 
+// systray2's binary updates existing subitems via update-menu but does not
+// add/remove them on the fly (children pass through itemTrimmer raw, and the
+// underlying Windows tray API uses SetMenuItemInfo, not AppendMenu). Reserve
+// a fixed pool of slots so Reload Config can grow/shrink the visible model
+// list by toggling `hidden`/`title` on slots that already exist in the binary.
+const MODEL_SLOTS = 16;
+
 function buildModelItems() {
-  if (!Array.isArray(cfg.models) || cfg.models.length === 0) {
-    return [{ title: '(no models configured)', enabled: false }];
+  const list = Array.isArray(cfg.models) ? cfg.models : [];
+  const slots = new Array(MODEL_SLOTS);
+  for (let i = 0; i < MODEL_SLOTS; i++) {
+    const m = list[i];
+    if (m && m.id) {
+      slots[i] = {
+        title:   m.label || m.id,
+        modelId: m.id,
+        checked: m.id === cfg.selected,
+        enabled: true,
+        hidden:  false,
+      };
+    } else if (i === 0 && list.length === 0) {
+      slots[i] = { title: '(no models configured)', enabled: false, hidden: false };
+    } else {
+      slots[i] = { title: '', enabled: false, hidden: true };
+    }
   }
-  return cfg.models.map((m) => {
-    if (!m || !m.id) return { title: '(unnamed)', modelId: undefined, checked: false, enabled: true };
-    return {
-      title:   m.label || m.id,
-      modelId: m.id,
-      checked: m.id === cfg.selected,
-      enabled: true,
-    };
-  });
+  return slots;
 }
 
 const items = ORDER.map((k) => ({ ...MENU[k], checked: false }));
