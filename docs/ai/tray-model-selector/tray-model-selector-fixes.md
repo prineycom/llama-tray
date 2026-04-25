@@ -183,3 +183,60 @@ Evidence: `selected` correctly updates on disk and in memory; only the visual ch
 
 None notable. The fix mirrors the existing per-item update pattern used for `status`/`start`/`stop`/`restart` and leaves the `update-menu` send unchanged. Per-slot updates are sent on every `updateTray()` tick (~3 s interval, plus on click and config reload). For a typical 2-model setup this adds ~300 B JSON per tick over the stdin pipe — negligible. If performance ever matters, gate the loop behind a "selected changed since last call" check.
 
+---
+
+## Fix 5 — Exit handler regressed: process.exit hangs on stopServer callback
+
+**Status:** ✅ done
+**Date:** 2026-04-26
+**Trigger:** user reported clicking **Exit** again did not close the program — same symptom Fix-2 had originally addressed.
+
+### Diagnosis
+
+Fix-2 (`c58f6c1`) made `process.exit(0)` wait for `systray.kill(false)` to settle (with a 1.5 s timeout fallback) so the systray binary closes cleanly before Node terminates. The whole exit sequence — force timeout, `Promise.resolve(systray.kill).then(exit)` — was wrapped inside `stopServer(() => { ... })`. That structure presumes `stopServer`'s callback always fires.
+
+In practice the callback can be skipped or delayed: `taskkill /T /F` very occasionally hangs, the `status === 'stopping'` synchronous-callback branch can race with a stale flag set by the polling loop, or an in-flight `serverProc.on('exit')` reset can null out `serverProc` mid-call. When the callback never fires, the 1.5 s force timer never starts, `systray.kill` never gets sent, and `process.exit(0)` is never reached. The Node process and the systray binary both linger.
+
+The exit path must not depend on any callback being honored.
+
+### Change
+
+`node/tray.js` — Exit handler is now flat and unconditional: `stopServer()` and `systray.kill(false)` run fire-and-forget, and a single 1.5 s `setTimeout` always fires `process.exit(0)` (force-killing the binary first if it is still up). `stopServer` itself still uses `taskkill` to clean up `llama-server.exe`; we simply do not block the exit on its completion.
+
+```js
+case idx.exit:
+  stopServer();
+  Promise.resolve(systray.kill(false)).catch(() => {});
+  setTimeout(() => {
+    try { systray.process && systray.process.kill(); } catch {}
+    process.exit(0);
+  }, 1500);
+  break;
+```
+
+### Files changed
+
+| File           | Action   | Description                                                                                              |
+| -------------- | -------- | -------------------------------------------------------------------------------------------------------- |
+| `node/tray.js` | modified | Exit no longer depends on `stopServer`'s callback. A fixed 1.5 s deadline guarantees `process.exit(0)`.  |
+
+### Commits
+
+- `696beaf` fix(tray-model-selector): bulletproof Exit handler with unconditional process.exit
+
+### Validation
+
+- `node -c node/tray.js` ✅ — syntax check passes.
+- Tray service restarted (`node` PID 15652, `tray_windows_release` PID 2188, `llama-server` PID 10624) so the user can verify clicking **Exit** terminates the process and removes the icon.
+
+### Verification scenarios
+
+1. Status `running` → click **Exit** → `llama-server` is killed (`taskkill /T /F`), the tray icon disappears, Node exits within ~1.5 s. No orphan `tray_windows_release.exe`.
+2. Status `stopped` → click **Exit** → tray icon disappears, Node exits within ~1.5 s.
+3. Repeat clicks on **Exit** in quick succession — only the first matters; subsequent clicks land on a process that is already shutting down.
+4. Pathological case (binary stdin clogged or unresponsive): the 1.5 s deadline still terminates Node and force-kills the binary handle.
+
+### Tradeoff
+
+`stopServer()` runs fire-and-forget, so if `taskkill /T /F` happens to finish AFTER Node exits the spawned `taskkill.exe` continues independently and still cleans up `llama-server.exe`. The 1.5 s deadline is an upper bound on the visible delay — increase it if a slow `taskkill` ever leaves orphan processes, decrease it if the visible delay annoys the user. There is no clean async-await form on Windows that is more reliable; defensive force-exit is the right shape for a tray's terminal action.
+
