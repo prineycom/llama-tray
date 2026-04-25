@@ -27,7 +27,7 @@
       "model": "E:/AI/models/llama_cache/models--HauhauCS--Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive/snapshots/f12a584fecbeb5f20001130d8ecd66c9327ae685/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
       "extraArgs": [
         "-ngl", "99",
-        "-ot", "exps=CPU",
+        "-ncmoe", "99",
         "-c", "65536",
         "-fa", "on",
         "-ctk", "q8_0",
