@@ -74,11 +74,19 @@ node node/make-icons.js
   "port":      8080,
   "extraArgs": [],
   "autoStart": false,
-  "pollSeconds": 5
+  "pollSeconds": 5,
+
+  "models": [
+    { "id": "qwen3.5-9b", "label": "Qwen3.5 9B", "model": "C:/path/A.gguf", "extraArgs": ["-ngl","99"] },
+    { "id": "phi-3",      "model": "C:/path/B.gguf" }
+  ],
+  "selected": "qwen3.5-9b"
 }
 ```
 
 All paths use forward slashes or escaped backslashes. `mmproj` is optional (multimodal projection model). `extraArgs` is a string array appended verbatim to the server command line.
+
+`models[]` and `selected` are optional. When present, the entry whose `id` matches `selected` overrides the top-level `model` / `mmproj` / `extraArgs` field by field; missing fields fall back to the top-level defaults. `id` must be unique across entries. `label` is the menu title and falls back to `id` when absent. Removing `models[]` reverts to single-model behaviour using only the top-level fields.
 
 ## Conventions
 
@@ -98,3 +106,6 @@ All paths use forward slashes or escaped backslashes. `mmproj` is optional (mult
 - **`install.ps1` is not idempotent by default:** Running it twice will create duplicate Startup shortcuts. Check `$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup` before re-running.
 - **No environment variables:** All configuration is in `config.json`. No `.env` file is used anywhere.
 - **`node/package.json` is the only `package.json`:** There is no workspace or top-level manifest. Always `cd node/` before running npm commands.
+- **Model submenu dispatch via `modelId` field:** Each entry in the tray's `Model` submenu carries a custom `modelId` field on the JS item object. systray2's `internalIdMap` round-trips the original JS object on click (`node_modules/systray2/index.js:175-183, 349-358`), so `onClick` reads `action.item.modelId` for dispatch instead of relying on nested `seq_id` semantics. `itemTrimmer` strips the field at the binary boundary; the binary never sees it.
+- **`syncInternalIds()` re-walks `__id` on every `updateTray()`:** systray2 only assigns `__id` during init. After `Reload config` adds or removes model entries, the new children would have `__id === undefined` and clicks on them would fail. `syncInternalIds()` rebuilds `internalIdMap` with the same depth-first counter pattern so the next `update-menu` payload carries fresh `__id`s to the binary.
+- **Config writes are atomic:** `selectModel()` mutates `cfg.selected` only after `writeConfigAtomic()` succeeds (temp file + `fs.renameSync`). On failure the in-memory value is reverted, preventing divergence with disk state. The user keeps `config.json` open in Notepad via Open config — direct `fs.writeFileSync(cfgPath, ...)` would risk corruption.
