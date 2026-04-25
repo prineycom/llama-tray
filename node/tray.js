@@ -319,21 +319,19 @@ systray.ready().then(() => {
         catch (e) { logStream.write(`reload error: ${e.message}\n`); }
         break;
       case idx.exit:
-        stopServer(() => {
-          // systray.kill(false) is async — it sends 'exit' to the binary's stdin
-          // and resolves on the binary's process 'exit' event. Without awaiting,
-          // process.exit(0) fires before the binary closes and the tray icon
-          // lingers as an orphan. Hard-timeout in case the binary doesn't ack.
-          const exit = () => process.exit(0);
-          const force = setTimeout(() => {
-            try { systray.process && systray.process.kill(); } catch {}
-            exit();
-          }, 1500);
-          Promise.resolve(systray.kill(false)).catch(() => {}).then(() => {
-            clearTimeout(force);
-            exit();
-          });
-        });
+        // Hard, deterministic shutdown. stopServer() and systray.kill() run
+        // fire-and-forget; a fixed 1.5s deadline then calls process.exit(0)
+        // unconditionally, force-killing the binary first if it is still up.
+        // Wrapping process.exit inside stopServer's callback (Fix-2 shape)
+        // hangs whenever that callback ever fails to fire — taskkill races,
+        // a stale 'stopping' status set elsewhere, etc. — so the exit path
+        // must not depend on it.
+        stopServer();
+        Promise.resolve(systray.kill(false)).catch(() => {});
+        setTimeout(() => {
+          try { systray.process && systray.process.kill(); } catch {}
+          process.exit(0);
+        }, 1500);
         break;
     }
   });
