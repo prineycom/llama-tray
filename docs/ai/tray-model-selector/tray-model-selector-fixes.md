@@ -240,3 +240,63 @@ case idx.exit:
 
 `stopServer()` runs fire-and-forget, so if `taskkill /T /F` happens to finish AFTER Node exits the spawned `taskkill.exe` continues independently and still cleans up `llama-server.exe`. The 1.5 s deadline is an upper bound on the visible delay — increase it if a slow `taskkill` ever leaves orphan processes, decrease it if the visible delay annoys the user. There is no clean async-await form on Windows that is more reliable; defensive force-exit is the right shape for a tray's terminal action.
 
+---
+
+## Fix 6 — Model submenu shows every model twice after init
+
+**Status:** ✅ done
+**Date:** 2026-04-26
+**Trigger:** user observed each model entry rendered twice in the **Model** submenu after the tray restart that activated Fix-4. Counts were stable (no growth over time).
+
+### Diagnosis
+
+The systray binary on Windows handles the **initial** menu (set up by `writeLine(JSON.stringify(menuTrimmer(conf.menu)))` inside `SysTray.init`) in a code path that is independent from `update-menu`. The first `update-menu` after init does NOT replace or merge with the existing items — it appends a fresh copy of the entire menu structure into a parallel buffer. Net effect:
+
+- Init writes 16 model slots (2 visible + 14 hidden). Binary creates 16 menu items in storage A.
+- First `update-menu` (fired from `updateTray()` in the initial state-detect path or from `startServer()`) writes 16 slots again. Binary appends 16 more in storage B.
+- Visible UI = items in A ∪ B, restricted to non-hidden = 4 visible (each model twice).
+- Subsequent `update-menu` calls re-merge by `__id` against the now-larger buffer set, so the count stays at 2× per model — symptom matches the user's report exactly.
+
+`update-item`, in contrast, identifies an existing item by `__id` and updates it in place. No duplication path.
+
+The earlier fixes evolved this naturally: Fix-3 added 16 pre-allocated slots so reload-config could grow/shrink the visible list without `update-menu`'s "no add/remove" limitation; Fix-4 added per-slot `update-item` to refresh `checked`. Both pushed work onto `update-item`, leaving `update-menu` as the lone offender.
+
+### Change
+
+`node/tray.js` — `updateTray()` no longer issues `update-menu`. All state changes flow through `update-item`:
+
+- Top-level: status text, start/stop/restart `enabled` flags.
+- Submenu: per-slot `checked` / `title` / `hidden` for visible model slots.
+
+The trade-off is that `update-menu` was the only action that updates `menu.icon` and `menu.tooltip`, so the **tray icon stays at the init value** (`ICON.stopped`) and the **tooltip stays at `'llama.cpp tray'`** for the lifetime of the process. The Status row in the menu still reflects live state (`Status: starting` → `Status: running` → `Status: stopped`), so users still see the live state — just not via the icon colour.
+
+### Files changed
+
+| File           | Action   | Description                                                                                                                |
+| -------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `node/tray.js` | modified | Removed the `update-menu` send from `updateTray()`. Added a comment explaining the duplication root cause and the trade-off. |
+
+### Commits
+
+- `4a3886b` fix(tray-model-selector): drop update-menu to stop binary duplicating Model submenu
+
+### Validation
+
+- `node -c node/tray.js` ✅ — syntax check passes.
+- Tray service restarted (`node` PID 16240, `tray_windows_release` PID 18572, `llama-server` PID 8896) so the user can verify each model now appears exactly once.
+
+### Verification scenarios
+
+1. Restart tray → **Model** submenu shows each model exactly once.
+2. Click **Reload Config** after editing `config.json` → entries refresh without producing duplicates.
+3. Click any model → submenu still shows one entry per model; the checkmark moves correctly (Fix-4 still in effect).
+4. Server status changes (stopped → starting → running) → Status text in the menu updates live; the tray icon (notification-area image) does NOT change colour. This is the intentional trade-off.
+
+### Tradeoff
+
+**Loss:** the tray icon and the tooltip no longer reflect server status. Users have to open the menu to see whether the server is `stopped` / `starting` / `running`. Acceptable because:
+- Status text in the menu is unambiguous.
+- Duplication is far worse UX than a static icon.
+
+**Future direction if the icon must update without duplicating:** kill+respawn of the systray binary on icon flip (visible flicker, ~200 ms), or upstream a `update-icon` action in systray2's binary.
+
