@@ -257,6 +257,16 @@ function updateTray() {
   enable('start',   status === 'stopped');
   enable('stop',    status === 'running' || status === 'starting');
   enable('restart', status === 'running');
+  // The binary's update-menu action does not propagate `checked` for nested
+  // subitems, so refresh each visible model slot via per-item update-item.
+  for (const slot of items[idx.models].items) {
+    if (slot.hidden) continue;
+    systray.sendAction({
+      type: 'update-item',
+      item: slot,
+      seq_id: slot.__id,
+    });
+  }
   systray.sendAction({
     type: 'update-menu',
     menu: {
