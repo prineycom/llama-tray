@@ -191,12 +191,15 @@ function buildModelItems() {
   if (!Array.isArray(cfg.models) || cfg.models.length === 0) {
     return [{ title: '(no models configured)', enabled: false }];
   }
-  return cfg.models.map((m) => ({
-    title:   (m && (m.label || m.id)) || '(unnamed)',
-    modelId: m && m.id,
-    checked: !!(m && m.id && m.id === cfg.selected),
-    enabled: true,
-  }));
+  return cfg.models.map((m) => {
+    if (!m || !m.id) return { title: '(unnamed)', modelId: undefined, checked: false, enabled: true };
+    return {
+      title:   m.label || m.id,
+      modelId: m.id,
+      checked: m.id === cfg.selected,
+      enabled: true,
+    };
+  });
 }
 
 const items = ORDER.map((k) => ({ ...MENU[k], checked: false }));
