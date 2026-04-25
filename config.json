@@ -1,0 +1,17 @@
+{
+  "serverExe": "E:/AI/llama.cpp/bin/llama-server.exe",
+  "model": "E:/AI/models/qwen3.5/Qwen3.5-9B-Q4_K_M.gguf",
+  "mmproj": "",
+  "host": "0.0.0.0",
+  "port": 8080,
+  "extraArgs": [
+    "-ngl", "99",
+    "-c", "65536",
+    "-ctk", "q8_0",
+    "-ctv", "q8_0",
+    "--flash-attn", "on",
+    "--jinja"
+  ],
+  "autoStart": true,
+  "pollSeconds": 3
+}
