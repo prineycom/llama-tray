@@ -21,9 +21,11 @@ function writeConfigAtomic(newCfg) {
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(newCfg, null, 2));
     fs.renameSync(tmpPath, cfgPath);
+    return true;
   } catch (e) {
     logStream.write(`writeConfigAtomic error: ${e.message}\n`);
     try { fs.unlinkSync(tmpPath); } catch {}
+    return false;
   }
 }
 
@@ -153,13 +155,16 @@ function stopServer(cb) {
 
 function selectModel(id) {
   if (id === cfg.selected) return;
+  const prev = cfg.selected;
   cfg.selected = id;
-  writeConfigAtomic(cfg);
+  if (!writeConfigAtomic(cfg)) {
+    cfg.selected = prev;
+    return;
+  }
   logStream.write(`=== select model ${id} @ ${new Date().toISOString()} ===\n`);
+  updateTray();
   if (status === 'running') {
     stopServer(() => setTimeout(startServer, 800));
-  } else {
-    updateTray();
   }
 }
 
@@ -198,12 +203,11 @@ const items = ORDER.map((k) => ({ ...MENU[k], checked: false }));
 const idx = Object.fromEntries(ORDER.map((k, i) => [k, i]));
 items[idx.models].items = buildModelItems();
 
-// Re-walk `items` and rebuild `systray.internalIdMap`. systray2 only assigns
-// __ids during init (node_modules/systray2/index.js:175-183, 301); items added
-// or replaced later (e.g. via Reload config) need __ids registered manually,
-// otherwise clicks on them fall through with action.__id == null. Replicating
-// the same depth-first counter that systray2 uses keeps __ids stable across
-// rebuilds when the menu shape is unchanged.
+// systray2 assigns __ids only during init (node_modules/systray2/index.js:175-183).
+// New children added after Reload config would otherwise carry __id === undefined,
+// and clicks on them would not resolve in internalIdMap. We re-walk depth-first
+// with the same counter pattern, so __ids stay stable for unchanged items and
+// new ones get fresh ids registered before the next update-menu reaches the binary.
 function syncInternalIds() {
   if (!systray || !systray.internalIdMap) return;
   systray.internalIdMap.clear();
