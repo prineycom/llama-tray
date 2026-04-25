@@ -295,7 +295,21 @@ systray.ready().then(() => {
         catch (e) { logStream.write(`reload error: ${e.message}\n`); }
         break;
       case idx.exit:
-        stopServer(() => { try { systray.kill(false); } catch {} process.exit(0); });
+        stopServer(() => {
+          // systray.kill(false) is async — it sends 'exit' to the binary's stdin
+          // and resolves on the binary's process 'exit' event. Without awaiting,
+          // process.exit(0) fires before the binary closes and the tray icon
+          // lingers as an orphan. Hard-timeout in case the binary doesn't ack.
+          const exit = () => process.exit(0);
+          const force = setTimeout(() => {
+            try { systray.process && systray.process.kill(); } catch {}
+            exit();
+          }, 1500);
+          Promise.resolve(systray.kill(false)).catch(() => {}).then(() => {
+            clearTimeout(force);
+            exit();
+          });
+        });
         break;
     }
   });
@@ -322,7 +336,10 @@ systray.ready().then(() => {
   });
 });
 
-process.on('exit', () => { try { stopServer(); } catch {} });
+// process.on('exit') intentionally absent — stopServer() is async and the exit
+// listener runs synchronously, so taskkill execFile would never start. The
+// SIGINT/SIGTERM and the explicit Exit menu both wire stopServer → process.exit
+// correctly.
 process.on('SIGINT',  () => { stopServer(() => process.exit(0)); });
 process.on('SIGTERM', () => { stopServer(() => process.exit(0)); });
 process.on('uncaughtException', (e) => {
