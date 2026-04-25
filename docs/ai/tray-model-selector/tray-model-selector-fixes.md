@@ -300,3 +300,60 @@ The trade-off is that `update-menu` was the only action that updates `menu.icon`
 
 **Future direction if the icon must update without duplicating:** kill+respawn of the systray binary on icon flip (visible flicker, ~200 ms), or upstream a `update-icon` action in systray2's binary.
 
+---
+
+## Fix 7 — Replace Model submenu with a read-only "Model: <label>" line
+
+**Status:** ✅ done
+**Date:** 2026-04-26
+**Trigger:** user requested removing the in-tray Model picker entirely. Model is selected by editing `cfg.selected` in `config.json` and clicking **Reload config**; the tray just shows which one is active.
+
+### Diagnosis
+
+This was a feature simplification, not a bug fix. The model-picker submenu had accumulated four prior fixes (Fix-1 sample, Fix-3 pre-allocated slots, Fix-4 per-slot `update-item`, Fix-6 drop `update-menu`), each working around a quirk of the systray2 Windows binary (no add/remove of subitems on `update-menu`, no `checked` propagation for nested items, separate-buffer duplication on full menu re-send). A read-only label sidesteps all of those — there is no clickable model item, no nested state, no `Model` submenu.
+
+### Change
+
+`node/tray.js`:
+- `MENU.models` (submenu) → `MENU.model` (one disabled top-level line, default title `Model: -`).
+- `ORDER` updated `'models'` → `'model'`.
+- New `activeModelLabel()` resolves the visible string: prefers `entry.label`, falls back to `entry.id`, then to `path.basename(cfg.model)`, then `(none)`.
+- Removed: `MODEL_SLOTS`, `buildModelItems()`, `syncInternalIds()`, `selectModel()`, `writeConfigAtomic()`. None of them have callers after the picker is gone.
+- `updateTray()` now sends one extra `update-item` for `idx.model` with the latest `Model: ${activeModelLabel()}` text. **Reload Config** triggers `updateTray()` after re-reading `config.json`, so the label updates without restart.
+- `onClick` no longer has a `modelId` branch.
+
+`CLAUDE.md`:
+- Config-schema paragraph updated: `label` is now a read-only line, no in-tray picker.
+- "Non-obvious" bullets about modelId / syncInternalIds / atomic config writes / nested-subitem checked replaced with two updated bullets reflecting the simpler design.
+
+### Files changed
+
+| File           | Action   | Description                                                                                                |
+| -------------- | -------- | ---------------------------------------------------------------------------------------------------------- |
+| `node/tray.js` | modified | Submenu → label. Dead code (4 functions + 1 constant) removed. Net: 360 → 271 lines.                       |
+| `CLAUDE.md`    | modified | Config-schema and Non-obvious sections updated to match simplified picker.                                 |
+
+### Commits
+
+- `a6c1b6b` feat(tray-model-selector): replace Model submenu with selected-model label
+
+### Validation
+
+- `node -c node/tray.js` ✅ — syntax check passes.
+- User restarts the tray themselves to pick up the new menu shape (binary's init reads the new structure once; updates after that are pure `update-item`).
+
+### Verification scenarios
+
+1. Restart tray → menu shows `Model: Qwen3.5 9B` (or whichever entry's `id` matches `cfg.selected`) on the disabled line. No clickable submenu.
+2. Edit `config.json` (change `selected` to a different `id`) → click **Reload config** → the `Model:` line updates to the new label without restart.
+3. Remove `models[]` entirely or set an unknown `selected` → label falls back to the basename of the top-level `cfg.model` or `(none)`.
+4. Other menu actions (Start, Stop, Restart, Open WebUI, Open log, Open config, Reload config, Exit) keep working — none of them depended on the submenu plumbing.
+
+### Tradeoff
+
+No model picker click-flow. Users must edit JSON to switch models. Acceptable because:
+- Editing `selected` in `config.json` (via Open config) is one keystroke and one click.
+- The submenu had been the source of three of the six prior fixes; removing it removes a class of bugs.
+
+If a click-driven picker is wanted later, the cleanest path is `update-menu-and-item` for each switch (only on click, not on every poll) plus a kill+respawn fallback if the binary still duplicates — but that scope is non-trivial and is not implied by Fix-7.
+
