@@ -13,5 +13,14 @@
     "--jinja"
   ],
   "autoStart": true,
-  "pollSeconds": 3
+  "pollSeconds": 3,
+
+  "models": [
+    {
+      "id": "qwen3.5-9b",
+      "label": "Qwen3.5 9B",
+      "model": "E:/AI/models/qwen3.5/Qwen3.5-9B-Q4_K_M.gguf"
+    }
+  ],
+  "selected": "qwen3.5-9b"
 }
