@@ -16,19 +16,6 @@ let status      = 'stopped'; // stopped | starting | running | stopping
 let systray     = null;
 const logStream = fs.createWriteStream(logPath, { flags: 'a' });
 
-function writeConfigAtomic(newCfg) {
-  const tmpPath = cfgPath + '.tmp';
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(newCfg, null, 2));
-    fs.renameSync(tmpPath, cfgPath);
-    return true;
-  } catch (e) {
-    logStream.write(`writeConfigAtomic error: ${e.message}\n`);
-    try { fs.unlinkSync(tmpPath); } catch {}
-    return false;
-  }
-}
-
 function resolveActive() {
   const top = { model: cfg.model, mmproj: cfg.mmproj, extraArgs: cfg.extraArgs };
   if (!Array.isArray(cfg.models) || cfg.models.length === 0) return top;
@@ -43,6 +30,17 @@ function resolveActive() {
     mmproj:    entry.mmproj    !== undefined ? entry.mmproj    : top.mmproj,
     extraArgs: entry.extraArgs !== undefined ? entry.extraArgs : top.extraArgs,
   };
+}
+
+function activeModelLabel() {
+  const list = Array.isArray(cfg.models) ? cfg.models : [];
+  if (cfg.selected) {
+    const entry = list.find((m) => m && m.id === cfg.selected);
+    if (entry) return entry.label || entry.id;
+    return cfg.selected;
+  }
+  if (cfg.model) return path.basename(cfg.model);
+  return '(none)';
 }
 
 const loadIcon = (name) =>
@@ -153,21 +151,6 @@ function stopServer(cb) {
   }
 }
 
-function selectModel(id) {
-  if (id === cfg.selected) return;
-  const prev = cfg.selected;
-  cfg.selected = id;
-  if (!writeConfigAtomic(cfg)) {
-    cfg.selected = prev;
-    return;
-  }
-  logStream.write(`=== select model ${id} @ ${new Date().toISOString()} ===\n`);
-  updateTray();
-  if (status === 'running') {
-    stopServer(() => setTimeout(startServer, 800));
-  }
-}
-
 // -------- tray UI ------------------------------------------------------------
 const MENU = {
   status:  { title: 'Status: stopped', enabled: false },
@@ -181,73 +164,26 @@ const MENU = {
   cfg:     { title: 'Open config',     enabled: true  },
   reload:  { title: 'Reload config',   enabled: true  },
   sepM:    { title: '-' },
-  models:  { title: 'Model',           enabled: true  },
+  model:   { title: 'Model: -',        enabled: false },
   sep3:    { title: '-' },
   exit:    { title: 'Exit (stop & quit)', enabled: true },
 };
-const ORDER = ['status','sep1','start','stop','restart','sep2','webui','log','cfg','reload','sepM','models','sep3','exit'];
-
-// systray2's binary updates existing subitems via update-menu but does not
-// add/remove them on the fly (children pass through itemTrimmer raw, and the
-// underlying Windows tray API uses SetMenuItemInfo, not AppendMenu). Reserve
-// a fixed pool of slots so Reload Config can grow/shrink the visible model
-// list by toggling `hidden`/`title` on slots that already exist in the binary.
-const MODEL_SLOTS = 16;
-
-function buildModelItems() {
-  const list = Array.isArray(cfg.models) ? cfg.models : [];
-  const slots = new Array(MODEL_SLOTS);
-  for (let i = 0; i < MODEL_SLOTS; i++) {
-    const m = list[i];
-    if (m && m.id) {
-      slots[i] = {
-        title:   m.label || m.id,
-        modelId: m.id,
-        checked: m.id === cfg.selected,
-        enabled: true,
-        hidden:  false,
-      };
-    } else if (i === 0 && list.length === 0) {
-      slots[i] = { title: '(no models configured)', enabled: false, hidden: false };
-    } else {
-      slots[i] = { title: '', enabled: false, hidden: true };
-    }
-  }
-  return slots;
-}
+const ORDER = ['status','sep1','start','stop','restart','sep2','webui','log','cfg','reload','sepM','model','sep3','exit'];
 
 const items = ORDER.map((k) => ({ ...MENU[k], checked: false }));
 const idx = Object.fromEntries(ORDER.map((k, i) => [k, i]));
-items[idx.models].items = buildModelItems();
-
-// systray2 assigns __ids only during init (node_modules/systray2/index.js:175-183).
-// New children added after Reload config would otherwise carry __id === undefined,
-// and clicks on them would not resolve in internalIdMap. We re-walk depth-first
-// with the same counter pattern, so __ids stay stable for unchanged items and
-// new ones get fresh ids registered before the next update-menu reaches the binary.
-function syncInternalIds() {
-  if (!systray || !systray.internalIdMap) return;
-  systray.internalIdMap.clear();
-  let next = 1;
-  (function walk(arr) {
-    for (const it of arr) {
-      it.__id = next++;
-      systray.internalIdMap.set(it.__id, it);
-      if (Array.isArray(it.items)) walk(it.items);
-    }
-  })(items);
-}
 
 function updateTray() {
   if (!systray) return;
-  // Refresh dynamic submenu and __ids before building the update-menu payload,
-  // so reloaded configs propagate to the binary in one round trip.
-  items[idx.models].items = buildModelItems();
-  syncInternalIds();
   systray.sendAction({
     type: 'update-item',
     item: { ...items[idx.status], title: `Status: ${status}` },
     seq_id: idx.status,
+  });
+  systray.sendAction({
+    type: 'update-item',
+    item: { ...items[idx.model], title: `Model: ${activeModelLabel()}` },
+    seq_id: idx.model,
   });
   const enable = (k, v) => systray.sendAction({
     type: 'update-item',
@@ -257,23 +193,10 @@ function updateTray() {
   enable('start',   status === 'stopped');
   enable('stop',    status === 'running' || status === 'starting');
   enable('restart', status === 'running');
-  // Per-slot update-item is required to refresh `checked` on submenu entries
-  // (the binary does not propagate it for nested items via update-menu).
-  for (const slot of items[idx.models].items) {
-    if (slot.hidden) continue;
-    systray.sendAction({
-      type: 'update-item',
-      item: slot,
-      seq_id: slot.__id,
-    });
-  }
   // Intentionally NO update-menu: the binary stores the init menu and the
-  // first update-menu in separate buffers, so each update-menu duplicates
-  // the model submenu (init's 16 slots + update's 16 slots → two visible
-  // copies of every model). All state changes flow through update-item;
-  // the trade-off is that the tray icon and tooltip stay at their init
-  // values (ICON.stopped / 'llama.cpp tray') — Status text in the menu
-  // still reflects live state.
+  // first update-menu in separate buffers, which duplicates entries. All
+  // state changes flow through update-item; the trade-off is that the tray
+  // icon and tooltip stay at their init values (ICON.stopped / default).
 }
 
 systray = new SysTray({
@@ -290,10 +213,6 @@ systray = new SysTray({
 
 systray.ready().then(() => {
   systray.onClick((action) => {
-    if (action.item && action.item.modelId) {
-      selectModel(action.item.modelId);
-      return;
-    }
     switch (action.seq_id) {
       case idx.start:   startServer(); break;
       case idx.stop:    stopServer(); break;
@@ -302,9 +221,6 @@ systray.ready().then(() => {
       case idx.log:     execFile('notepad.exe', [logPath]); break;
       case idx.cfg:     execFile('notepad.exe', [cfgPath]); break;
       case idx.reload:
-        // updateTray() rebuilds the Model submenu via buildModelItems() and
-        // re-registers __ids via syncInternalIds(), so reloaded cfg.models /
-        // cfg.selected propagate to the binary in this single call.
         try { cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); updateTray(); }
         catch (e) { logStream.write(`reload error: ${e.message}\n`); }
         break;
@@ -312,10 +228,6 @@ systray.ready().then(() => {
         // Hard, deterministic shutdown. stopServer() and systray.kill() run
         // fire-and-forget; a fixed 1.5s deadline then calls process.exit(0)
         // unconditionally, force-killing the binary first if it is still up.
-        // Wrapping process.exit inside stopServer's callback (Fix-2 shape)
-        // hangs whenever that callback ever fails to fire — taskkill races,
-        // a stale 'stopping' status set elsewhere, etc. — so the exit path
-        // must not depend on it.
         stopServer();
         Promise.resolve(systray.kill(false)).catch(() => {});
         setTimeout(() => {
