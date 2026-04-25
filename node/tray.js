@@ -151,6 +151,18 @@ function stopServer(cb) {
   }
 }
 
+function selectModel(id) {
+  if (id === cfg.selected) return;
+  cfg.selected = id;
+  writeConfigAtomic(cfg);
+  logStream.write(`=== select model ${id} @ ${new Date().toISOString()} ===\n`);
+  if (status === 'running') {
+    stopServer(() => setTimeout(startServer, 800));
+  } else {
+    updateTray();
+  }
+}
+
 // -------- tray UI ------------------------------------------------------------
 const MENU = {
   status:  { title: 'Status: stopped', enabled: false },
@@ -257,6 +269,10 @@ systray = new SysTray({
 
 systray.ready().then(() => {
   systray.onClick((action) => {
+    if (action.item && action.item.modelId) {
+      selectModel(action.item.modelId);
+      return;
+    }
     switch (action.seq_id) {
       case idx.start:   startServer(); break;
       case idx.stop:    stopServer(); break;
