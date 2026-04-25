@@ -173,7 +173,60 @@ const ORDER = ['status','sep1','start','stop','restart','sep2','webui','log','cf
 const items = ORDER.map((k) => ({ ...MENU[k], checked: false }));
 const idx = Object.fromEntries(ORDER.map((k, i) => [k, i]));
 
-function updateTray() {
+let currentIcon = 'stopped';
+let respawning = false;
+let respawnPending = false;
+
+function iconForStatus(s) {
+  if (s === 'running') return 'running';
+  if (s === 'starting' || s === 'stopping') return 'starting';
+  return 'stopped';
+}
+
+function attachClickHandler(st) {
+  st.onClick((action) => {
+    switch (action.seq_id) {
+      case idx.start:   startServer(); break;
+      case idx.stop:    stopServer(); break;
+      case idx.restart: stopServer(() => setTimeout(startServer, 800)); break;
+      case idx.webui:   execFile('cmd.exe', ['/c', 'start', '', webUrl()]); break;
+      case idx.log:     execFile('notepad.exe', [logPath]); break;
+      case idx.cfg:     execFile('notepad.exe', [cfgPath]); break;
+      case idx.reload:
+        try { cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); updateTray(); }
+        catch (e) { logStream.write(`reload error: ${e.message}\n`); }
+        break;
+      case idx.exit:
+        // Hard, deterministic shutdown. stopServer() and systray.kill() run
+        // fire-and-forget; a fixed 1.5s deadline then calls process.exit(0)
+        // unconditionally, force-killing the binary first if it is still up.
+        stopServer();
+        if (systray) Promise.resolve(systray.kill(false)).catch(() => {});
+        setTimeout(() => {
+          try { systray && systray.process && systray.process.kill(); } catch {}
+          process.exit(0);
+        }, 1500);
+        break;
+    }
+  });
+}
+
+function spawnSystray(iconKey) {
+  const st = new SysTray({
+    menu: {
+      icon: ICON[iconKey],
+      isTemplateIcon: false,
+      title: '',
+      tooltip: 'llama.cpp tray',
+      items,
+    },
+    debug: false,
+    copyDir: false,
+  });
+  return st.ready().then(() => { attachClickHandler(st); return st; });
+}
+
+function pushItemUpdates() {
   if (!systray) return;
   systray.sendAction({
     type: 'update-item',
@@ -193,50 +246,44 @@ function updateTray() {
   enable('start',   status === 'stopped');
   enable('stop',    status === 'running' || status === 'starting');
   enable('restart', status === 'running');
-  // Intentionally NO update-menu: the binary stores the init menu and the
-  // first update-menu in separate buffers, which duplicates entries. All
-  // state changes flow through update-item; the trade-off is that the tray
-  // icon and tooltip stay at their init values (ICON.stopped / default).
 }
 
-systray = new SysTray({
-  menu: {
-    icon: ICON.stopped,
-    isTemplateIcon: false,
-    title: '',
-    tooltip: 'llama.cpp tray',
-    items,
-  },
-  debug: false,
-  copyDir: false,
-});
-
-systray.ready().then(() => {
-  systray.onClick((action) => {
-    switch (action.seq_id) {
-      case idx.start:   startServer(); break;
-      case idx.stop:    stopServer(); break;
-      case idx.restart: stopServer(() => setTimeout(startServer, 800)); break;
-      case idx.webui:   execFile('cmd.exe', ['/c', 'start', '', webUrl()]); break;
-      case idx.log:     execFile('notepad.exe', [logPath]); break;
-      case idx.cfg:     execFile('notepad.exe', [cfgPath]); break;
-      case idx.reload:
-        try { cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); updateTray(); }
-        catch (e) { logStream.write(`reload error: ${e.message}\n`); }
-        break;
-      case idx.exit:
-        // Hard, deterministic shutdown. stopServer() and systray.kill() run
-        // fire-and-forget; a fixed 1.5s deadline then calls process.exit(0)
-        // unconditionally, force-killing the binary first if it is still up.
-        stopServer();
-        Promise.resolve(systray.kill(false)).catch(() => {});
-        setTimeout(() => {
-          try { systray.process && systray.process.kill(); } catch {}
-          process.exit(0);
-        }, 1500);
-        break;
+async function respawnForIcon() {
+  if (respawning) { respawnPending = true; return; }
+  respawning = true;
+  try {
+    while (true) {
+      const wantIcon = iconForStatus(status);
+      if (wantIcon === currentIcon && systray) break;
+      const old = systray;
+      systray = null;
+      if (old) { try { await old.kill(false); } catch {} }
+      currentIcon = wantIcon;
+      systray = await spawnSystray(wantIcon);
+      pushItemUpdates();
+      if (!respawnPending) break;
+      respawnPending = false;
     }
-  });
+  } finally {
+    respawning = false;
+  }
+}
+
+function updateTray() {
+  if (!systray && !respawning) return;
+  if (iconForStatus(status) !== currentIcon) {
+    // kill+respawn the systray binary so menu.icon reflects current status.
+    // update-menu would update the icon but appends items into a parallel
+    // buffer (Fix-6), so the only quirk-free path is to rebuild the binary.
+    // pushItemUpdates() runs after the new binary is ready.
+    respawnForIcon();
+    return;
+  }
+  pushItemUpdates();
+}
+
+spawnSystray(currentIcon).then((st) => {
+  systray = st;
 
   // polling
   setInterval(async () => {

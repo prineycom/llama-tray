@@ -13,11 +13,16 @@
       "label": "Qwen3.5 9B",
       "model": "E:/AI/models/qwen3.5/Qwen3.5-9B-Q4_K_M.gguf",
       "extraArgs": [
-        "-ngl", "99",
-        "-c", "65536",
-        "-ctk", "q8_0",
-        "-ctv", "q8_0",
-        "--flash-attn", "on",
+        "-ngl",
+        "99",
+        "-c",
+        "65536",
+        "-ctk",
+        "q8_0",
+        "-ctv",
+        "q8_0",
+        "--flash-attn",
+        "on",
         "--jinja"
       ]
     },
@@ -26,19 +31,28 @@
       "label": "Qwen3.6 35B Aggressive",
       "model": "E:/AI/models/llama_cache/models--HauhauCS--Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive/snapshots/f12a584fecbeb5f20001130d8ecd66c9327ae685/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
       "extraArgs": [
-        "-ngl", "99",
-        "-ncmoe", "99",
-        "-c", "65536",
-        "-fa", "on",
-        "-ctk", "q8_0",
-        "-ctv", "q8_0",
-        "-t", "12",
-        "-b", "4096",
-        "-ub", "512",
+        "-ngl",
+        "40",
+        "-ncmoe",
+        "40",
+        "-c",
+        "32768",
+        "-fa",
+        "on",
+        "-ctk",
+        "q8_0",
+        "-ctv",
+        "q8_0",
+        "-t",
+        "10",
+        "-b",
+        "8192",
+        "-ub",
+        "512",
         "--no-mmap",
         "--jinja"
       ]
     }
   ],
-  "selected": "qwen3.5-9b"
+  "selected": "qwen3.6-aggressive"
 }
