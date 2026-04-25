@@ -136,3 +136,50 @@ Hard cap of 16 models in the submenu. Far above any reasonable use for a local l
 3. Remove `models[]` entirely → click **Reload config** → first slot shows `(no models configured)` disabled, the rest stay hidden.
 4. Click any visible model → server restarts (or just `selected` updates, depending on running state) and the check moves.
 
+---
+
+## Fix 4 — Model submenu checkmark does not follow selection
+
+**Status:** ✅ done
+**Date:** 2026-04-26
+**Trigger:** user clicked a model in the **Model** submenu and the checkmark remained on the previously selected entry until the tray was restarted.
+
+### Diagnosis
+
+The systray2 Windows binary updates field values on subitems (e.g., `title`, `enabled`, `hidden`) via the `update-menu` action, but does **not** propagate the `checked` field for nested items through that action. Only the per-item `update-item` action toggles `checked` on existing items.
+
+When `selectModel()` is called (via click), it writes `cfg.selected` and then calls `updateTray()`, which rebuilds `items[idx.models].items` with fresh `checked` flags via `buildModelItems()`. The new array is sent via `update-menu`, but the binary does not honor the `checked` values on subitems — it only updates the other fields that `update-menu` does support.
+
+Evidence: `selected` correctly updates on disk and in memory; only the visual checkmark does not follow until restart.
+
+### Change
+
+`node/tray.js` — In `updateTray()`, after `syncInternalIds()` and the existing top-level `update-item` calls for status/controls, added a loop that iterates over `items[idx.models].items` and sends a `update-item` action for each visible slot (skipping `hidden:true` placeholders) with `seq_id: slot.__id`. Each slot already carries the correct `checked: m.id === cfg.selected` value from `buildModelItems()`, so the visual checkmark now follows `cfg.selected` on click and on **Reload config**.
+
+### Files changed
+
+| File           | Action   | Description                                                                                      |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------ |
+| `node/tray.js` | modified | Added per-slot `update-item` loop in `updateTray()` to refresh `checked` state on model submenu. |
+| `CLAUDE.md`    | modified | Documented the systray2 `update-menu` checked-propagation quirk in the "Non-obvious" section.    |
+
+### Commits
+
+- `e97bfcd` fix(tray-model-selector): refresh checked state on model submenu via per-slot update-item
+- `6128a95` docs(tray-model-selector): document update-menu checked-propagation quirk
+
+### Validation
+
+- `node -c node/tray.js` ✅ — syntax check passes.
+- No build/lint/test/typecheck/format in this project (per CLAUDE.md). Manual UI verification deferred to user.
+
+### Verification scenarios
+
+1. Tray running with two models in `models[]` and `selected = qwen3.5-9b`. Click "Qwen3.6 35B Aggressive" in the **Model** submenu → checkmark moves immediately to it; server restarts.
+2. Edit `config.json` to flip `selected` to a different id → click **Reload config** → checkmark moves without a server restart (because Reload only reloads `cfg.selected` from disk; `selectModel` only restarts when status==='running' and triggered by click, so config reload skips the restart).
+3. Hidden placeholder slots (slots 2–15 when only 2 models configured) receive no `update-item` send — confirmed by the `if (slot.hidden) continue;` guard in the loop.
+
+### Tradeoff
+
+None notable. The fix mirrors the existing per-item update pattern used for `status`/`start`/`stop`/`restart` and leaves the `update-menu` send unchanged. Per-slot updates are sent on every `updateTray()` tick (~3 s interval, plus on click and config reload). For a typical 2-model setup this adds ~300 B JSON per tick over the stdin pipe — negligible. If performance ever matters, gate the loop behind a "selected changed since last call" check.
+
