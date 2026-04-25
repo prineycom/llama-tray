@@ -281,6 +281,9 @@ systray.ready().then(() => {
       case idx.log:     execFile('notepad.exe', [logPath]); break;
       case idx.cfg:     execFile('notepad.exe', [cfgPath]); break;
       case idx.reload:
+        // updateTray() rebuilds the Model submenu via buildModelItems() and
+        // re-registers __ids via syncInternalIds(), so reloaded cfg.models /
+        // cfg.selected propagate to the binary in this single call.
         try { cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); updateTray(); }
         catch (e) { logStream.write(`reload error: ${e.message}\n`); }
         break;
