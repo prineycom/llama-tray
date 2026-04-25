@@ -163,15 +163,54 @@ const MENU = {
   log:     { title: 'Open log',        enabled: true  },
   cfg:     { title: 'Open config',     enabled: true  },
   reload:  { title: 'Reload config',   enabled: true  },
+  sepM:    { title: '-' },
+  models:  { title: 'Model',           enabled: true  },
   sep3:    { title: '-' },
   exit:    { title: 'Exit (stop & quit)', enabled: true },
 };
-const ORDER = ['status','sep1','start','stop','restart','sep2','webui','log','cfg','reload','sep3','exit'];
+const ORDER = ['status','sep1','start','stop','restart','sep2','webui','log','cfg','reload','sepM','models','sep3','exit'];
+
+function buildModelItems() {
+  if (!Array.isArray(cfg.models) || cfg.models.length === 0) {
+    return [{ title: '(no models configured)', enabled: false }];
+  }
+  return cfg.models.map((m) => ({
+    title:   (m && (m.label || m.id)) || '(unnamed)',
+    modelId: m && m.id,
+    checked: !!(m && m.id && m.id === cfg.selected),
+    enabled: true,
+  }));
+}
+
 const items = ORDER.map((k) => ({ ...MENU[k], checked: false }));
 const idx = Object.fromEntries(ORDER.map((k, i) => [k, i]));
+items[idx.models].items = buildModelItems();
+
+// Re-walk `items` and rebuild `systray.internalIdMap`. systray2 only assigns
+// __ids during init (node_modules/systray2/index.js:175-183, 301); items added
+// or replaced later (e.g. via Reload config) need __ids registered manually,
+// otherwise clicks on them fall through with action.__id == null. Replicating
+// the same depth-first counter that systray2 uses keeps __ids stable across
+// rebuilds when the menu shape is unchanged.
+function syncInternalIds() {
+  if (!systray || !systray.internalIdMap) return;
+  systray.internalIdMap.clear();
+  let next = 1;
+  (function walk(arr) {
+    for (const it of arr) {
+      it.__id = next++;
+      systray.internalIdMap.set(it.__id, it);
+      if (Array.isArray(it.items)) walk(it.items);
+    }
+  })(items);
+}
 
 function updateTray() {
   if (!systray) return;
+  // Refresh dynamic submenu and __ids before building the update-menu payload,
+  // so reloaded configs propagate to the binary in one round trip.
+  items[idx.models].items = buildModelItems();
+  syncInternalIds();
   systray.sendAction({
     type: 'update-item',
     item: { ...items[idx.status], title: `Status: ${status}` },
