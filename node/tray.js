@@ -257,8 +257,8 @@ function updateTray() {
   enable('start',   status === 'stopped');
   enable('stop',    status === 'running' || status === 'starting');
   enable('restart', status === 'running');
-  // The binary's update-menu action does not propagate `checked` for nested
-  // subitems, so refresh each visible model slot via per-item update-item.
+  // Per-slot update-item is required to refresh `checked` on submenu entries
+  // (the binary does not propagate it for nested items via update-menu).
   for (const slot of items[idx.models].items) {
     if (slot.hidden) continue;
     systray.sendAction({
@@ -267,23 +267,13 @@ function updateTray() {
       seq_id: slot.__id,
     });
   }
-  systray.sendAction({
-    type: 'update-menu',
-    menu: {
-      icon: ICON[status] || ICON.stopped,
-      isTemplateIcon: false,
-      title: '',
-      tooltip: `llama.cpp: ${status} (${displayBind()})`.slice(0, 63),
-      items: items.map((it, i) => ({ ...it,
-        title: i === idx.status ? `Status: ${status}` : it.title,
-        enabled:
-          i === idx.start   ? status === 'stopped' :
-          i === idx.stop    ? (status === 'running' || status === 'starting') :
-          i === idx.restart ? status === 'running' :
-          it.enabled,
-      })),
-    },
-  });
+  // Intentionally NO update-menu: the binary stores the init menu and the
+  // first update-menu in separate buffers, so each update-menu duplicates
+  // the model submenu (init's 16 slots + update's 16 slots → two visible
+  // copies of every model). All state changes flow through update-item;
+  // the trade-off is that the tray icon and tooltip stay at their init
+  // values (ICON.stopped / 'llama.cpp tray') — Status text in the menu
+  // still reflects live state.
 }
 
 systray = new SysTray({
