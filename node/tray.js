@@ -16,6 +16,33 @@ let status      = 'stopped'; // stopped | starting | running | stopping
 let systray     = null;
 const logStream = fs.createWriteStream(logPath, { flags: 'a' });
 
+function writeConfigAtomic(newCfg) {
+  const tmpPath = cfgPath + '.tmp';
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(newCfg, null, 2));
+    fs.renameSync(tmpPath, cfgPath);
+  } catch (e) {
+    logStream.write(`writeConfigAtomic error: ${e.message}\n`);
+    try { fs.unlinkSync(tmpPath); } catch {}
+  }
+}
+
+function resolveActive() {
+  const top = { model: cfg.model, mmproj: cfg.mmproj, extraArgs: cfg.extraArgs };
+  if (!Array.isArray(cfg.models) || cfg.models.length === 0) return top;
+  if (!cfg.selected) return top;
+  const entry = cfg.models.find((m) => m && m.id === cfg.selected);
+  if (!entry) {
+    logStream.write(`resolveActive: selected '${cfg.selected}' not found in models[], using defaults\n`);
+    return top;
+  }
+  return {
+    model:     entry.model     !== undefined ? entry.model     : top.model,
+    mmproj:    entry.mmproj    !== undefined ? entry.mmproj    : top.mmproj,
+    extraArgs: entry.extraArgs !== undefined ? entry.extraArgs : top.extraArgs,
+  };
+}
+
 const loadIcon = (name) =>
   fs.readFileSync(path.join(scriptDir, name)).toString('base64');
 const ICON = {
@@ -65,13 +92,14 @@ function startServer() {
   status = 'starting';
   updateTray();
 
+  const active = resolveActive();
   const args = [
-    '-m', cfg.model,
+    '-m', active.model,
     '--host', cfg.host,
     '--port', String(cfg.port),
   ];
-  if (cfg.mmproj && fs.existsSync(cfg.mmproj)) args.push('--mmproj', cfg.mmproj);
-  if (Array.isArray(cfg.extraArgs)) args.push(...cfg.extraArgs.map(String));
+  if (active.mmproj && fs.existsSync(active.mmproj)) args.push('--mmproj', active.mmproj);
+  if (Array.isArray(active.extraArgs)) args.push(...active.extraArgs.map(String));
 
   logStream.write(`\n=== start ${new Date().toISOString()} ===\n${cfg.serverExe} ${args.join(' ')}\n`);
 
