@@ -4,14 +4,7 @@
   "mmproj": "",
   "host": "0.0.0.0",
   "port": 8080,
-  "extraArgs": [
-    "-ngl", "99",
-    "-c", "65536",
-    "-ctk", "q8_0",
-    "-ctv", "q8_0",
-    "--flash-attn", "on",
-    "--jinja"
-  ],
+  "extraArgs": [],
   "autoStart": true,
   "pollSeconds": 3,
 
@@ -19,7 +12,15 @@
     {
       "id": "qwen3.5-9b",
       "label": "Qwen3.5 9B",
-      "model": "E:/AI/models/qwen3.5/Qwen3.5-9B-Q4_K_M.gguf"
+      "model": "E:/AI/models/qwen3.5/Qwen3.5-9B-Q4_K_M.gguf",
+      "extraArgs": [
+        "-ngl", "99",
+        "-c", "65536",
+        "-ctk", "q8_0",
+        "-ctv", "q8_0",
+        "--flash-attn", "on",
+        "--jinja"
+      ]
     }
   ],
   "selected": "qwen3.5-9b"
