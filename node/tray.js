@@ -4,43 +4,61 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 const SysTray = require('systray2').default;
+const ini = require('./ini');
 
 const scriptDir = __dirname;
 const cfgPath   = path.resolve(scriptDir, '..', 'config.json');
 const logPath   = path.resolve(scriptDir, '..', 'server.log');
 const pidPath   = path.resolve(scriptDir, '..', 'server.pid');
 
-let cfg         = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-let serverProc  = null;
-let status      = 'stopped'; // stopped | starting | running | stopping
-let systray     = null;
-const logStream = fs.createWriteStream(logPath, { flags: 'a' });
+let cfg              = null;
+let cfgValid         = false;
+let preset           = { sections: new Map(), header: [] };
+let lastLoadedModel  = null;
+let serverProc       = null;
+let status           = 'stopped'; // stopped | starting | running | stopping
+let systray          = null;
+const logStream      = fs.createWriteStream(logPath, { flags: 'a' });
 
-function resolveActive() {
-  const top = { model: cfg.model, mmproj: cfg.mmproj, extraArgs: cfg.extraArgs };
-  if (!Array.isArray(cfg.models) || cfg.models.length === 0) return top;
-  if (!cfg.selected) return top;
-  const entry = cfg.models.find((m) => m && m.id === cfg.selected);
-  if (!entry) {
-    logStream.write(`resolveActive: selected '${cfg.selected}' not found in models[], using defaults\n`);
-    return top;
+function loadCfgAndPreset() {
+  try {
+    cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  } catch (e) {
+    logStream.write('config.json error: ' + e.message + '\n');
+    cfg = cfg || {};
+    cfgValid = false;
+    preset = { sections: new Map(), header: [] };
+    return;
   }
-  return {
-    model:     entry.model     !== undefined ? entry.model     : top.model,
-    mmproj:    entry.mmproj    !== undefined ? entry.mmproj    : top.mmproj,
-    extraArgs: entry.extraArgs !== undefined ? entry.extraArgs : top.extraArgs,
-  };
+  const required = ['serverExe', 'host', 'port', 'autoStart', 'pollSeconds', 'presetPath', 'selected'];
+  const missing = required.filter((k) => !(k in cfg));
+  if (missing.length > 0) {
+    logStream.write('cfg invalid: missing keys ' + missing.join(',') + '\n');
+    cfgValid = false;
+    preset = { sections: new Map(), header: [] };
+    return;
+  }
+  try {
+    const presetAbs = path.resolve(path.dirname(cfgPath), cfg.presetPath);
+    const text = fs.readFileSync(presetAbs, 'utf8');
+    preset = ini.parse(text);
+    cfgValid = true;
+  } catch (e) {
+    logStream.write('models.ini error: ' + e.message + '\n');
+    cfgValid = false;
+    preset = { sections: new Map(), header: [] };
+  }
 }
 
+function getActiveSection(preset, selected) {
+  const s = preset && preset.sections ? preset.sections.get(selected) : null;
+  return s || null;
+}
+
+loadCfgAndPreset();
+
 function activeModelLabel() {
-  const list = Array.isArray(cfg.models) ? cfg.models : [];
-  if (cfg.selected) {
-    const entry = list.find((m) => m && m.id === cfg.selected);
-    if (entry) return entry.label || entry.id;
-    return cfg.selected;
-  }
-  if (cfg.model) return path.basename(cfg.model);
-  return '(none)';
+  return lastLoadedModel ?? (cfg && cfg.selected) ?? '(none)';
 }
 
 const loadIcon = (name) =>
@@ -88,11 +106,12 @@ async function testHealth() {
 
 // -------- server lifecycle ---------------------------------------------------
 function startServer() {
+  if (!cfgValid) { logStream.write('cfg invalid: refusing to spawn\n'); return; }
   if (status === 'running' || status === 'starting') return;
   status = 'starting';
   updateTray();
 
-  const active = resolveActive();
+  const active = getActiveSection(preset, cfg.selected) || {};
   const args = [
     '-m', active.model,
     '--host', cfg.host,
@@ -302,7 +321,7 @@ spawnSystray(currentIcon).then((st) => {
   // initial state detect
   testHealth().then((alive) => {
     if (alive) status = 'running';
-    else if (cfg.autoStart) startServer();
+    else if (cfgValid && cfg.autoStart) startServer();
     updateTray();
   });
 });
