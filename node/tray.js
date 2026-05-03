@@ -105,6 +105,20 @@ async function testHealth() {
   } catch { return false; }
 }
 
+async function fetchLoadedModel() {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2000);
+    const r = await fetch(`${webUrl()}/models`, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!r.ok) return null;
+    const data = await r.json();
+    const entries = Array.isArray(data) ? data : (data && Array.isArray(data.data) ? data.data : (data && Array.isArray(data.models) ? data.models : []));
+    const loaded = entries.find((e) => e && e.status === 'loaded');
+    return loaded ? (loaded.id || null) : null;
+  } catch { return null; }
+}
+
 // -------- server lifecycle ---------------------------------------------------
 function startServer() {
   if (!cfgValid) { logStream.write('cfg invalid: refusing to spawn\n'); return; }
@@ -337,6 +351,9 @@ spawnSystray(currentIcon).then((st) => {
       case 'running':  if (!alive && !procAlive) status = 'stopped'; break;
       case 'stopping': if (!alive && !procAlive) status = 'stopped'; break;
       case 'stopped':  if (alive) status = 'running'; break; // external server
+    }
+    if (status === 'running') {
+      try { lastLoadedModel = await fetchLoadedModel(); } catch {}
     }
     updateTray();
   }, (cfg.pollSeconds || 3) * 1000);
