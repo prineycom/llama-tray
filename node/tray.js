@@ -10,6 +10,7 @@ const scriptDir = __dirname;
 const cfgPath   = path.resolve(scriptDir, '..', 'config.json');
 const logPath   = path.resolve(scriptDir, '..', 'server.log');
 const pidPath   = path.resolve(scriptDir, '..', 'server.pid');
+const activeIniPath = path.resolve(path.dirname(cfgPath), 'active.ini');
 
 let cfg              = null;
 let cfgValid         = false;
@@ -108,18 +109,35 @@ async function testHealth() {
 function startServer() {
   if (!cfgValid) { logStream.write('cfg invalid: refusing to spawn\n'); return; }
   if (status === 'running' || status === 'starting') return;
+
+  const section = getActiveSection(preset, cfg.selected);
+  if (!section) {
+    logStream.write("resolvePreset: '" + cfg.selected + "' not found in " + cfg.presetPath + '\n');
+    return;
+  }
+
+  const activeIniText = ini.serialize({
+    header: preset.header,
+    globalSection: preset.sections.get('*') || [],
+    modelSection: section,
+    modelSectionName: cfg.selected,
+    mmprojExistsCheck: fs.existsSync,
+    log: (line) => logStream.write(line + '\n'),
+  });
+  fs.writeFileSync(activeIniPath + '.tmp', activeIniText);
+  fs.renameSync(activeIniPath + '.tmp', activeIniPath);
+
   status = 'starting';
   updateTray();
 
-  const active = getActiveSection(preset, cfg.selected) || {};
   const args = [
-    '-m', active.model,
+    '--models-preset', activeIniPath,
+    '--models-max', '1',
     '--host', cfg.host,
     '--port', String(cfg.port),
   ];
-  if (active.mmproj && fs.existsSync(active.mmproj)) args.push('--mmproj', active.mmproj);
-  if (Array.isArray(active.extraArgs)) args.push(...active.extraArgs.map(String));
 
+  logStream.write('=== preset write ' + cfg.selected + ' @ ' + new Date().toISOString() + ' ===\n');
   logStream.write(`\n=== start ${new Date().toISOString()} ===\n${cfg.serverExe} ${args.join(' ')}\n`);
 
   serverProc = spawn(cfg.serverExe, args, {
@@ -212,8 +230,13 @@ function attachClickHandler(st) {
       case idx.log:     execFile('notepad.exe', [logPath]); break;
       case idx.cfg:     execFile('notepad.exe', [cfgPath]); break;
       case idx.reload:
-        try { cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); updateTray(); }
-        catch (e) { logStream.write(`reload error: ${e.message}\n`); }
+        try {
+          loadCfgAndPreset();
+          logStream.write('=== reload @ ' + new Date().toISOString() + ' selected=' + (cfg && cfg.selected) + ' sections=' + preset.sections.size + ' ===\n');
+          updateTray();
+        } catch (e) {
+          logStream.write('reload error: ' + e.message + '\n');
+        }
         break;
       case idx.exit:
         // Hard, deterministic shutdown. stopServer() and systray.kill() run
