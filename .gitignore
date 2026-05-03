@@ -9,6 +9,7 @@ server.log
 server.pid
 *.tmp
 config.json.tmp
+active.ini
 
 # OS
 .DS_Store
