@@ -8,15 +8,18 @@ llama-tray — Windows system-tray controller for `llama-server.exe` (llama.cpp)
 
 ```
 /                        # project root — runtime artifacts live here
-  config.json            # server config (read at startup)
+  config.json            # tray infrastructure (host, port, presetPath, selected, ...)
+  models.ini             # llama.cpp native preset — per-model parameters (hand-edited)
+  active.ini             # generated single-section preset spawned with --models-preset (gitignored)
   server.log             # stdout/stderr of llama-server.exe (created at runtime)
   server.pid             # PID of the running server process (created at runtime)
   llama-tray.vbs         # silent production launcher (wscript → node/tray.js)
-  llama-tray.ps1         # alternative PowerShell tray implementation
+  llama-tray.ps1         # alternative PowerShell tray implementation (NOT migrated to INI)
   install.ps1            # one-shot setup: Startup shortcut + firewall rule
 
 node/                    # Node.js implementation
   tray.js                # main application — tray UI, state machine, health poller
+  ini.js                 # tiny INI parser/serializer for models.ini / active.ini
   make-icons.js          # icon generator (run once to regenerate .ico files)
   package.json           # the only package.json; declares systray2 dependency
   icon-stopped.ico
@@ -25,9 +28,9 @@ node/                    # Node.js implementation
   node_modules/          # third-party deps (systray2 and its tree)
 ```
 
-**Data flow:** `config.json` → loaded once at startup → `startServer()` spawns `llama-server.exe` with args → stdout/stderr piped to `server.log`, PID written to `server.pid` → `setInterval` polls `GET /health` every `pollSeconds` seconds → result drives the state machine → `updateTray()` updates icon and menu.
+**Data flow:** `config.json` + `models.ini` → `loadCfgAndPreset()` validates required keys and parses the INI → `startServer()` calls `getActiveSection(preset, cfg.selected)`, runs `ini.serialize(...)` to build the single-section `active.ini`, atomically writes it (`active.ini.tmp` → `fs.renameSync`), then spawns `llama-server.exe --models-preset active.ini --models-max 1 --host ... --port ...` → stdout/stderr piped to `server.log`, PID written to `server.pid` → `setInterval` polls `GET /health` every `pollSeconds`; when running it also polls `GET /models` to populate the `Model:` menu line → `updateTray()` updates icon and menu.
 
-**State machine:** `stopped` → `starting` → `running` → `stopping` → `stopped`. Transitions are driven exclusively by `/health` poll results and explicit user actions (menu Start / Stop).
+**State machine:** `stopped` → `starting` → `running` → `stopping` → `stopped`. Transitions are driven exclusively by `/health` poll results and explicit user actions (menu Start / Stop). The `=== preset write <selected> ===` log line precedes each `=== start ===` block so the spawned arg list and the source preset stay correlated.
 
 ## Commands
 
@@ -58,35 +61,49 @@ node node/make-icons.js
 
 ## Key Files
 
-- `node/tray.js` — entire Node.js application: config loading, `startServer()`, `stopServer()`, `testHealth()`, `updateTray()`, systray2 wiring
-- `llama-tray.ps1` — self-contained PowerShell equivalent (`Load-Config`, `Start-Server`, `Stop-Server`, `Test-Health`, `Update-Ui` using `System.Windows.Forms.NotifyIcon`)
-- `config.json` — runtime configuration (see Config schema below)
+- `node/tray.js` — entire Node.js application: `loadCfgAndPreset()`, `getActiveSection()`, `startServer()`, `stopServer()`, `testHealth()`, `fetchLoadedModel()`, `updateTray()`, systray2 wiring
+- `node/ini.js` — `parse(text)` and `serialize(opts)` for the llama.cpp preset INI; pure functions, ~50 lines
+- `llama-tray.ps1` — self-contained PowerShell equivalent — **NOT migrated to the INI flow** and still drives `llama-server.exe` with `-m`/`extraArgs` against the legacy `config.json` shape; the Node implementation has diverged
+- `config.json` — tray infrastructure (see Config schema below)
+- `models.ini` — llama.cpp native preset — per-model parameters in INI format (see Models preset below)
 - `llama-tray.vbs` — one-liner VBS shim that invokes `node/tray.js` via wscript with no visible console
 
 ## Config Schema (`config.json`)
 
 ```json
 {
-  "serverExe": "C:/path/to/llama-server.exe",
-  "model":     "C:/path/to/model.gguf",
-  "mmproj":    "",
-  "host":      "127.0.0.1",
-  "port":      8080,
-  "extraArgs": [],
-  "autoStart": false,
+  "serverExe":   "C:/path/to/llama-server.exe",
+  "host":        "127.0.0.1",
+  "port":        8080,
+  "autoStart":   false,
   "pollSeconds": 5,
-
-  "models": [
-    { "id": "qwen3.5-9b", "label": "Qwen3.5 9B", "model": "C:/path/A.gguf", "extraArgs": ["-ngl","99"] },
-    { "id": "phi-3",      "model": "C:/path/B.gguf" }
-  ],
-  "selected": "qwen3.5-9b"
+  "presetPath":  "./models.ini",
+  "selected":    "qwen3.5-9b"
 }
 ```
 
-All paths use forward slashes or escaped backslashes. `mmproj` is optional (multimodal projection model). `extraArgs` is a string array appended verbatim to the server command line.
+All seven keys are required. `loadCfgAndPreset()` rejects any cfg missing one of them and refuses to spawn (auto-start aborts; manual Start is a no-op). `presetPath` resolves relative to the directory of `config.json`. `selected` is the name of the section in `models.ini` to spawn. There is no in-tray model picker — switching models means editing `cfg.selected` in `config.json` and clicking **Reload config**, then **Restart**.
 
-`models[]` and `selected` are optional. When present, the entry whose `id` matches `selected` overrides the top-level `model` / `mmproj` / `extraArgs` field by field; missing fields fall back to the top-level defaults. `id` must be unique across entries. `label` is rendered as a read-only line in the tray (`Model: <label>`) and falls back to `id` when absent. There is no in-tray model picker — switching models means editing `cfg.selected` in `config.json` and clicking **Reload config**.
+## Models preset (`models.ini`)
+
+Hand-edited canonical preset in llama.cpp's native INI format. One `[section]` per model; an optional `[*]` block for shared defaults; an optional `version = 1` header. Section names equal the `selected` ids the user types in `config.json`. Keys map to llama-server CLI flags without the `--` prefix (`model`, `ctx-size`, `n-gpu-layers`, `n-cpu-moe`, `cache-type-k`, `cache-type-v`, `flash-attn`, `jinja`, `batch-size`, `ubatch-size`, `threads`, `no-mmap`, `mmproj`, …). Boolean flags use `key = true` / `key = on`.
+
+```ini
+version = 1
+
+[*]
+flash-attn = on
+cache-type-k = q8_0
+cache-type-v = q8_0
+jinja = true
+
+[qwen3.5-9b]
+model = E:/AI/models/qwen3.5/Qwen3.5-9B-Q4_K_M.gguf
+n-gpu-layers = 99
+ctx-size = 65536
+```
+
+`startServer()` extracts the `[*]` block plus the `[<selected>]` block, injects `load-on-startup = true`, and writes the pair to `active.ini` (atomic `.tmp` + rename). The spawn args become exactly `--models-preset active.ini --models-max 1 --host <host> --port <port>` — every other parameter lives in the INI.
 
 ## Conventions
 
@@ -98,7 +115,12 @@ All paths use forward slashes or escaped backslashes. `mmproj` is optional (mult
 
 ## Non-obvious
 
-- **Two parallel implementations, one active:** `llama-tray.vbs` and `install.ps1` both target the Node.js path (`node/tray.js`). The PowerShell implementation (`llama-tray.ps1`) is functionally equivalent but independent — changes to one do not propagate to the other automatically.
+- **Router mode, single-model spawn:** llama-server enters router mode whenever `--models-preset` is set, even when the INI contains a single section. The tray exploits this: it generates `active.ini` with the `[*]` block plus exactly one `[<selected>]` block plus `load-on-startup = true`, then passes `--models-max 1` so the router pre-loads that one model at boot and refuses to load any other. Net effect from outside the server: identical to single-model `-m` spawn, but every model parameter now lives in `models.ini` under llama.cpp's own format.
+- **`active.ini` is generated, never hand-edited:** every spawn rewrites it from `models.ini`. `models.ini` is the source of truth. `active.ini` is gitignored (root `.gitignore`); `active.ini.tmp` is covered by the existing `*.tmp` glob.
+- **`label` does not survive the migration:** llama.cpp's INI keys map 1:1 to CLI flags, and `--label` is not a flag (only `-a, --alias`). Section names alone identify models — both as the API `model` field and as the tray's `Model: <id>` line.
+- **`Model:` line is live:** when `status === 'running'`, the polling tick fetches `GET /models` and caches the loaded id in module-level `lastLoadedModel`. `activeModelLabel()` returns `lastLoadedModel ?? cfg.selected ?? '(none)'`, so the menu shows the server's own answer when reachable and falls back to the configured selection otherwise. The cache survives transient API errors so the label stays steady.
+- **`Reload config` re-parses both files but does not respawn:** to apply a new `selected`, the user clicks **Reload config** then **Restart**. The reload writes `=== reload @ <ISO> selected=<id> sections=<n> ===` to `server.log` so the order of edits is auditable.
+- **Two parallel implementations, only one migrated:** `llama-tray.vbs` and `install.ps1` both target the Node.js path (`node/tray.js`). The PowerShell implementation (`llama-tray.ps1`) still drives `llama-server.exe` via the legacy `-m` / `extraArgs` shape and reads the OLD `config.json` schema (`model`, `mmproj`, `extraArgs`, `models[]`). Running it against the post-migration `config.json` will fail; mirror the INI flow into `llama-tray.ps1` in a follow-up task.
 - **VBS is the only silent launcher:** Windows does not support `node --no-window`; the VBS shim is the standard workaround to suppress the console. Running `node node/tray.js` directly is intentional only for debugging.
 - **Runtime artifacts at the project root:** `server.log` and `server.pid` are written next to `config.json`, not inside `node/`. Paths in `tray.js` use `path.join(__dirname, '..', 'server.log')` to reach the root.
 - **`taskkill` double-sweep on stop:** `stopServer()` first kills by PID (from `server.pid`), then does a second sweep killing all processes named `llama-server.exe` by image name. This guards against orphaned processes when the PID file is stale.
