@@ -31,21 +31,23 @@ function serialize(opts) {
   const globalSection = opts.globalSection || [];
   const modelSection = opts.modelSection || [];
   const modelSectionName = opts.modelSectionName;
-  const mmprojExistsCheck = opts.mmprojExistsCheck;
+  const mmprojExistsCheck = opts.mmprojExistsCheck || (() => true);
   const log = opts.log || function () {};
   const out = [];
-  for (const [k, v] of header) out.push(k + ' = ' + v);
-  out.push('[*]');
-  for (const [k, v] of globalSection) out.push(k + ' = ' + v);
-  out.push('[' + modelSectionName + ']');
+  for (const [k, v] of header) out.push(`${k} = ${v}`);
+  if (globalSection.length > 0) {
+    out.push('[*]');
+    for (const [k, v] of globalSection) out.push(`${k} = ${v}`);
+  }
+  out.push(`[${modelSectionName}]`);
   let hasLoadOnStartup = false;
   for (const [k, v] of modelSection) {
     if (k === 'mmproj' && !mmprojExistsCheck(v)) {
-      log('mmproj missing: ' + v + ' — disabling multimodal');
+      log(`mmproj missing: ${v} — disabling multimodal`);
       continue;
     }
     if (k === 'load-on-startup') hasLoadOnStartup = true;
-    out.push(k + ' = ' + v);
+    out.push(`${k} = ${v}`);
   }
   if (!hasLoadOnStartup) out.push('load-on-startup = true');
   return out.join('\n');

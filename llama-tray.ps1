@@ -13,6 +13,19 @@ $pidPath   = Join-Path $scriptDir 'server.pid'
 function Load-Config { Get-Content $cfgPath -Raw | ConvertFrom-Json }
 
 $script:cfg        = Load-Config
+
+# Schema guard: post-migration config.json (with presetPath, no model/extraArgs) is for the
+# Node tray (node/tray.js). This PowerShell launcher still reads the legacy schema and
+# would silently spawn `llama-server.exe -m '' ...` against the new shape. Detect and bail.
+if (-not $script:cfg.PSObject.Properties['model']) {
+    [System.Windows.Forms.MessageBox]::Show(
+        "config.json no longer carries 'model' / 'extraArgs' - it has been migrated to models.ini for the Node tray.`r`n`r`nLaunch the Node tray instead:`r`n  cscript //nologo llama-tray.vbs`r`n`r`nOr restore the legacy config.json schema before re-running this script.",
+        "llama-tray.ps1: incompatible config.json",
+        "OK",
+        "Warning"
+    ) | Out-Null
+    exit 1
+}
 $script:serverProc = $null
 $script:status     = 'stopped'   # stopped | starting | running | stopping
 $script:lastHealth = $null

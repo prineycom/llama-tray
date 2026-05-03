@@ -51,7 +51,7 @@ function loadCfgAndPreset() {
   }
 }
 
-function getActiveSection(preset, selected) {
+function getActiveSection(selected) {
   const s = preset && preset.sections ? preset.sections.get(selected) : null;
   return s || null;
 }
@@ -114,8 +114,10 @@ async function fetchLoadedModel() {
     if (!r.ok) return null;
     const data = await r.json();
     const entries = Array.isArray(data) ? data : (data && Array.isArray(data.data) ? data.data : (data && Array.isArray(data.models) ? data.models : []));
-    const loaded = entries.find((e) => e && e.status === 'loaded');
-    return loaded ? (loaded.id || null) : null;
+    // Router shape ships a `status` field; OpenAI shape does not. With --models-max 1
+    // there is at most one entry, so the first entry is the configured model regardless.
+    const entry = entries.find((e) => e && e.status === 'loaded') || entries[0];
+    return entry ? (entry.id || null) : null;
   } catch { return null; }
 }
 
@@ -124,9 +126,9 @@ function startServer() {
   if (!cfgValid) { logStream.write('cfg invalid: refusing to spawn\n'); return; }
   if (status === 'running' || status === 'starting') return;
 
-  const section = getActiveSection(preset, cfg.selected);
+  const section = getActiveSection(cfg.selected);
   if (!section) {
-    logStream.write("resolvePreset: '" + cfg.selected + "' not found in " + cfg.presetPath + '\n');
+    logStream.write(`resolvePreset: '${cfg.selected}' not found in ${cfg.presetPath}\n`);
     return;
   }
 
@@ -136,10 +138,10 @@ function startServer() {
     modelSection: section,
     modelSectionName: cfg.selected,
     mmprojExistsCheck: fs.existsSync,
-    log: (line) => logStream.write(line + '\n'),
+    log: (line) => logStream.write(`${line}\n`),
   });
-  fs.writeFileSync(activeIniPath + '.tmp', activeIniText);
-  fs.renameSync(activeIniPath + '.tmp', activeIniPath);
+  fs.writeFileSync(`${activeIniPath}.tmp`, activeIniText);
+  fs.renameSync(`${activeIniPath}.tmp`, activeIniPath);
 
   status = 'starting';
   updateTray();
@@ -151,7 +153,7 @@ function startServer() {
     '--port', String(cfg.port),
   ];
 
-  logStream.write('=== preset write ' + cfg.selected + ' @ ' + new Date().toISOString() + ' ===\n');
+  logStream.write(`=== preset write ${cfg.selected} @ ${new Date().toISOString()} ===\n`);
   logStream.write(`\n=== start ${new Date().toISOString()} ===\n${cfg.serverExe} ${args.join(' ')}\n`);
 
   serverProc = spawn(cfg.serverExe, args, {
@@ -246,10 +248,14 @@ function attachClickHandler(st) {
       case idx.reload:
         try {
           loadCfgAndPreset();
-          logStream.write('=== reload @ ' + new Date().toISOString() + ' selected=' + (cfg && cfg.selected) + ' sections=' + preset.sections.size + ' ===\n');
+          if (cfgValid) {
+            logStream.write(`=== reload @ ${new Date().toISOString()} selected=${cfg.selected} sections=${preset.sections.size} ===\n`);
+          } else {
+            logStream.write(`=== reload @ ${new Date().toISOString()} failed ===\n`);
+          }
           updateTray();
         } catch (e) {
-          logStream.write('reload error: ' + e.message + '\n');
+          logStream.write(`reload error: ${e.message}\n`);
         }
         break;
       case idx.exit:
@@ -341,29 +347,33 @@ function updateTray() {
 spawnSystray(currentIcon).then((st) => {
   systray = st;
 
-  // polling
-  setInterval(async () => {
-    const alive = await testHealth();
-    const procAlive = serverProc && !serverProc.killed;
-    switch (status) {
-      case 'starting': if (alive) status = 'running';
-                       else if (!procAlive) status = 'stopped'; break;
-      case 'running':  if (!alive && !procAlive) status = 'stopped'; break;
-      case 'stopping': if (!alive && !procAlive) status = 'stopped'; break;
-      case 'stopped':  if (alive) status = 'running'; break; // external server
-    }
-    if (status === 'running') {
-      try { lastLoadedModel = await fetchLoadedModel(); } catch {}
-    }
-    updateTray();
-  }, (cfg.pollSeconds || 3) * 1000);
+  // polling — disabled until cfgValid; nothing else can sensibly run without a port
+  if (cfgValid) {
+    setInterval(async () => {
+      const alive = await testHealth();
+      const procAlive = serverProc && !serverProc.killed;
+      switch (status) {
+        case 'starting': if (alive) status = 'running';
+                         else if (!procAlive) status = 'stopped'; break;
+        case 'running':  if (!alive && !procAlive) status = 'stopped'; break;
+        case 'stopping': if (!alive && !procAlive) status = 'stopped'; break;
+        case 'stopped':  if (alive) status = 'running'; break; // external server
+      }
+      if (status === 'running') {
+        try { lastLoadedModel = await fetchLoadedModel(); } catch {}
+      }
+      updateTray();
+    }, (cfg.pollSeconds || 3) * 1000);
 
-  // initial state detect
-  testHealth().then((alive) => {
-    if (alive) status = 'running';
-    else if (cfgValid && cfg.autoStart) startServer();
+    // initial state detect
+    testHealth().then((alive) => {
+      if (alive) status = 'running';
+      else if (cfg.autoStart) startServer();
+      updateTray();
+    });
+  } else {
     updateTray();
-  });
+  }
 });
 
 // process.on('exit') intentionally absent — stopServer() is async and the exit
