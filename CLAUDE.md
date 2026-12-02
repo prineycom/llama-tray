@@ -8,8 +8,9 @@ setup and behaviour.
 - `node/tray.js`: the whole app (config, server lifecycle, polling, tray menu)
 - `node/package.json`: the only manifest; run npm commands from `node/`
 - `node/icon-*.ico`: tray icons (red, amber, green)
-- `config.json`: `serverExe`, `host`, `port` required; `autoStart`, `pollSeconds` optional
-- `models.ini`: llama.cpp router preset, passed straight to `--models-preset`
+- `config.json`, `models.ini`: personal, gitignored; created from `config.example.json` and
+  `models.example.ini` on first run. Required config keys: `serverExe`, `host`, `port`.
+  `models.ini` is passed straight to `--models-preset` (llama.cpp INI; `;` and `#` comments OK)
 - `llama-tray.vbs`: silent launcher; `install.ps1`: Startup shortcut + firewall rule
 - `server.log`, `server.log.old`, `server.pid`: runtime files at the root (gitignored)
 
@@ -29,8 +30,8 @@ camelCase for functions and variables, UPPER_SNAKE_CASE for constant tables.
 - **Separators** must be `SysTray.separator`; a `'-'` title is a real item.
 - **Stop is scoped:** it kills only the tray's own child, or the PID in
   `server.pid` filtered by the exe name. Never kill by image name alone.
-- **Router mode:** `/models` entries have `status.value` (`loaded`,
-  `unloaded`, ...). The `Model:` menu line lists entries with `loaded`.
+- **Router mode:** `/models` entries have `status.value` (`loaded`, `loading`,
+  `unloaded`). A failed load is `{ value: 'unloaded', failed: true, exit_code }`.
 - Test the lifecycle without a real model by pointing `serverExe` at a small
   HTTP stub that answers `/health` and `/models`, and mocking `systray2` via
   `require.cache`.

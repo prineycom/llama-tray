@@ -27,10 +27,18 @@ let cfg          = null;      // last valid config.json, null if never valid
 let configError  = false;     // last load of config.json failed
 let status       = 'stopped'; // stopped | starting | running | stopping
 let serverProc   = null;      // set only while this tray owns a running server
-let loadedModels = [];
+let modelLine    = null;      // Model: menu text from GET /models
 let systray      = null;
 
 // -------- config -------------------------------------------------------------
+// config.json and models.ini are personal and gitignored; first run starts
+// them from the committed examples.
+for (const [file, example] of [[cfgPath, 'config.example.json'], [presetPath, 'models.example.ini']]) {
+  try {
+    if (!fs.existsSync(file)) fs.copyFileSync(path.join(rootDir, example), file);
+  } catch (e) { log(`could not create ${path.basename(file)}: ${e.message}`); }
+}
+
 function loadConfig() {
   try {
     const c = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
@@ -59,15 +67,21 @@ async function isHealthy() {
   try { return (await get('/health')).ok; } catch { return false; }
 }
 
-// Returns the ids of loaded models, or null when the server could not be asked.
-async function fetchLoadedModels() {
+// Summarises GET /models for the Model: line, or returns null when the server
+// could not be asked. A failed load leaves status { value: 'unloaded', failed: true }.
+async function fetchModelLine() {
   try {
     const r = await get('/models');
     if (!r.ok) return null;
     const { data = [] } = await r.json();
-    return data
-      .filter((m) => (m.status && m.status.value ? m.status.value : m.status) === 'loaded')
-      .map((m) => m.id);
+    const ids = (test) => data.filter((m) => test(m.status || {})).map((m) => m.id).join(', ');
+    const loaded = ids((s) => s.value === 'loaded');
+    if (loaded) return loaded;
+    const loading = ids((s) => s.value === 'loading');
+    if (loading) return `loading ${loading}...`;
+    const failed = ids((s) => s.failed);
+    if (failed) return `${failed} failed to load (see log)`;
+    return '(none loaded)';
   } catch { return null; }
 }
 
@@ -85,7 +99,7 @@ function removePid() {
 
 function setStatus(s) {
   status = s;
-  if (s !== 'running') loadedModels = [];
+  if (s !== 'running') modelLine = null;
   updateTray();
 }
 
@@ -189,10 +203,10 @@ async function poll() {
     else if (status === 'running' && !alive && !serverProc) status = 'stopped';
 
     if (status === 'running') {
-      const models = await fetchLoadedModels();
-      if (models) loadedModels = models; // keep the last answer on a transient error
+      const line = await fetchModelLine();
+      if (line) modelLine = line; // keep the last answer on a transient error
     } else {
-      loadedModels = [];
+      modelLine = null;
     }
     updateTray();
   }
@@ -244,7 +258,7 @@ function statusText() {
 
 function modelText() {
   if (status !== 'running') return 'Model: -';
-  return `Model: ${loadedModels.length > 0 ? loadedModels.join(', ') : '(none loaded)'}`;
+  return `Model: ${modelLine || '(none loaded)'}`;
 }
 
 function spawnSystray(iconKey) {

@@ -15,3 +15,7 @@ Thumbs.db
 # Editors
 .vscode/
 .idea/
+
+# Personal config (start from the *.example files)
+config.json
+models.ini

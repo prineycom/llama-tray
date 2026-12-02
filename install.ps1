@@ -3,7 +3,9 @@
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $vbs       = Join-Path $scriptDir 'llama-tray.vbs'
-$cfg       = Get-Content (Join-Path $scriptDir 'config.json') -Raw | ConvertFrom-Json
+$cfgPath   = Join-Path $scriptDir 'config.json'
+if (-not (Test-Path $cfgPath)) { Copy-Item (Join-Path $scriptDir 'config.example.json') $cfgPath }
+$cfg       = Get-Content $cfgPath -Raw | ConvertFrom-Json
 
 # Startup shortcut (per-user, no admin needed). Same path each run, so it is overwritten.
 $lnkPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'llama-tray.lnk'

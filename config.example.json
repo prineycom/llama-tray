@@ -1,5 +1,5 @@
 {
-  "serverExe": "E:/AI/llama.cpp/bin/llama-server.exe",
+  "serverExe": "C:/llama.cpp/llama-server.exe",
   "host": "127.0.0.1",
   "port": 8080,
   "autoStart": false,
