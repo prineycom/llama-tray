@@ -1,387 +1,320 @@
 // llama.cpp server tray controller (Node.js / systray2)
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const { spawn, execFile } = require('child_process');
 const SysTray = require('systray2').default;
-const ini = require('./ini');
 
-const scriptDir = __dirname;
-const cfgPath   = path.resolve(scriptDir, '..', 'config.json');
-const logPath   = path.resolve(scriptDir, '..', 'server.log');
-const pidPath   = path.resolve(scriptDir, '..', 'server.pid');
-const activeIniPath = path.resolve(path.dirname(cfgPath), 'active.ini');
+const rootDir    = path.resolve(__dirname, '..');
+const cfgPath    = path.join(rootDir, 'config.json');
+const presetPath = path.join(rootDir, 'models.ini');
+const logPath    = path.join(rootDir, 'server.log');
+const pidPath    = path.join(rootDir, 'server.pid');
 
-let cfg              = null;
-let cfgValid         = false;
-let preset           = { sections: new Map(), header: [] };
-let lastLoadedModel  = null;
-let serverProc       = null;
-let status           = 'stopped'; // stopped | starting | running | stopping
-let systray          = null;
-const logStream      = fs.createWriteStream(logPath, { flags: 'a' });
+const MAX_LOG_BYTES  = 10 * 1024 * 1024;
+const WILDCARD_HOSTS = ['0.0.0.0', '::', '*'];
+const DEFAULTS       = { autoStart: false, pollSeconds: 3 };
+const REQUIRED       = ['serverExe', 'host', 'port'];
 
-function loadCfgAndPreset() {
+// Keep one previous log; a long-running server otherwise grows it forever.
+try {
+  if (fs.statSync(logPath).size > MAX_LOG_BYTES) fs.renameSync(logPath, `${logPath}.old`);
+} catch {}
+const logStream = fs.createWriteStream(logPath, { flags: 'a' });
+const log = (line) => logStream.write(`${line}\n`);
+const stamp = () => new Date().toISOString();
+
+let cfg          = null;      // last valid config.json, null if never valid
+let configError  = false;     // last load of config.json failed
+let status       = 'stopped'; // stopped | starting | running | stopping
+let serverProc   = null;      // set only while this tray owns a running server
+let loadedModels = [];
+let systray      = null;
+
+// -------- config -------------------------------------------------------------
+function loadConfig() {
   try {
-    cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const c = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const missing = REQUIRED.filter((k) => !(k in c));
+    if (missing.length > 0) throw new Error(`missing keys: ${missing.join(', ')}`);
+    configError = false;
+    return { ...DEFAULTS, ...c };
   } catch (e) {
-    logStream.write('config.json error: ' + e.message + '\n');
-    cfg = cfg || {};
-    cfgValid = false;
-    preset = { sections: new Map(), header: [] };
-    return;
+    log(`config.json error: ${e.message}`);
+    configError = true;
+    return null;
   }
-  const required = ['serverExe', 'host', 'port', 'autoStart', 'pollSeconds', 'presetPath', 'selected'];
-  const missing = required.filter((k) => !(k in cfg));
-  if (missing.length > 0) {
-    logStream.write('cfg invalid: missing keys ' + missing.join(',') + '\n');
-    cfgValid = false;
-    preset = { sections: new Map(), header: [] };
-    return;
-  }
+}
+
+// -------- server HTTP --------------------------------------------------------
+function baseUrl() {
+  const host = WILDCARD_HOSTS.includes(cfg.host) ? '127.0.0.1' : cfg.host;
+  return `http://${host}:${cfg.port}`;
+}
+
+function get(urlPath) {
+  return fetch(baseUrl() + urlPath, { signal: AbortSignal.timeout(2000) });
+}
+
+async function isHealthy() {
+  try { return (await get('/health')).ok; } catch { return false; }
+}
+
+// Returns the ids of loaded models, or null when the server could not be asked.
+async function fetchLoadedModels() {
   try {
-    const presetAbs = path.resolve(path.dirname(cfgPath), cfg.presetPath);
-    const text = fs.readFileSync(presetAbs, 'utf8');
-    preset = ini.parse(text);
-    cfgValid = true;
-  } catch (e) {
-    logStream.write('models.ini error: ' + e.message + '\n');
-    cfgValid = false;
-    preset = { sections: new Map(), header: [] };
-  }
-}
-
-function getActiveSection(selected) {
-  const s = preset && preset.sections ? preset.sections.get(selected) : null;
-  return s || null;
-}
-
-loadCfgAndPreset();
-
-function activeModelLabel() {
-  return lastLoadedModel ?? (cfg && cfg.selected) ?? '(none)';
-}
-
-const loadIcon = (name) =>
-  fs.readFileSync(path.join(scriptDir, name)).toString('base64');
-const ICON = {
-  stopped:  loadIcon('icon-stopped.ico'),
-  starting: loadIcon('icon-starting.ico'),
-  running:  loadIcon('icon-running.ico'),
-  stopping: loadIcon('icon-starting.ico'),
-};
-
-// -------- helpers ------------------------------------------------------------
-function localIP() {
-  for (const ifs of Object.values(os.networkInterfaces())) {
-    for (const i of ifs) {
-      if (i.family === 'IPv4' && !i.internal &&
-          !i.address.startsWith('169.') &&
-          !i.address.startsWith('172.17.') &&
-          !i.address.startsWith('192.168.56.')) {
-        return i.address;
-      }
-    }
-  }
-  return '127.0.0.1';
-}
-function checkHost() {
-  return ['0.0.0.0', '::', '*'].includes(cfg.host) ? '127.0.0.1' : cfg.host;
-}
-function webUrl() { return `http://${checkHost()}:${cfg.port}`; }
-function displayBind() {
-  return ['0.0.0.0', '::', '*'].includes(cfg.host)
-    ? `LAN ${localIP()}:${cfg.port}`
-    : `${cfg.host}:${cfg.port}`;
-}
-
-async function testHealth() {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 2000);
-    const r = await fetch(`${webUrl()}/health`, { signal: ctrl.signal });
-    clearTimeout(t);
-    return r.ok;
-  } catch { return false; }
-}
-
-async function fetchLoadedModel() {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 2000);
-    const r = await fetch(`${webUrl()}/models`, { signal: ctrl.signal });
-    clearTimeout(t);
+    const r = await get('/models');
     if (!r.ok) return null;
-    const data = await r.json();
-    const entries = Array.isArray(data) ? data : (data && Array.isArray(data.data) ? data.data : (data && Array.isArray(data.models) ? data.models : []));
-    // Router shape ships a `status` field; OpenAI shape does not. With --models-max 1
-    // there is at most one entry, so the first entry is the configured model regardless.
-    const entry = entries.find((e) => e && e.status === 'loaded') || entries[0];
-    return entry ? (entry.id || null) : null;
+    const { data = [] } = await r.json();
+    return data
+      .filter((m) => (m.status && m.status.value ? m.status.value : m.status) === 'loaded')
+      .map((m) => m.id);
   } catch { return null; }
 }
 
 // -------- server lifecycle ---------------------------------------------------
-function startServer() {
-  if (!cfgValid) { logStream.write('cfg invalid: refusing to spawn\n'); return; }
-  if (status === 'running' || status === 'starting') return;
+function readPid() {
+  try {
+    const p = parseInt(fs.readFileSync(pidPath, 'utf8'), 10);
+    return Number.isFinite(p) ? p : null;
+  } catch { return null; }
+}
 
-  const section = getActiveSection(cfg.selected);
-  if (!section) {
-    logStream.write(`resolvePreset: '${cfg.selected}' not found in ${cfg.presetPath}\n`);
+function removePid() {
+  try { fs.unlinkSync(pidPath); } catch {}
+}
+
+function setStatus(s) {
+  status = s;
+  if (s !== 'running') loadedModels = [];
+  updateTray();
+}
+
+function startServer() {
+  if (status !== 'stopped') return;
+  const next = loadConfig();
+  if (!next) { updateTray(); return; }
+  cfg = next;
+
+  // Router mode: the server reads every model in models.ini and keeps at most
+  // one loaded, swapping on demand by the request's "model" field.
+  const args = [
+    '--models-preset', presetPath,
+    '--models-max', '1',
+    '--host', cfg.host,
+    '--port', String(cfg.port)
+  ];
+  log(`\n=== start ${stamp()} ===\n${cfg.serverExe} ${args.join(' ')}`);
+
+  const proc = spawn(cfg.serverExe, args, {
+    cwd: path.dirname(cfg.serverExe),
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  serverProc = proc;
+  setStatus('starting');
+
+  proc.stdout.pipe(logStream, { end: false });
+  proc.stderr.pipe(logStream, { end: false });
+  proc.on('spawn', () => fs.writeFileSync(pidPath, String(proc.pid)));
+  proc.on('error', (e) => { log(`spawn error: ${e.message}`); onExit(proc); });
+  proc.on('exit', (code, sig) => {
+    log(`=== exit code=${code} sig=${sig} ${stamp()} ===`);
+    onExit(proc);
+  });
+}
+
+// Ignores a process that is no longer the current one, so a late exit event
+// from an old server cannot reset the state of a newer one.
+function onExit(proc) {
+  if (serverProc !== proc) return;
+  serverProc = null;
+  removePid();
+  setStatus('stopped');
+}
+
+// Stops only a server this tray started: the live child process, or the PID in
+// server.pid left by an earlier tray run (checked against the exe name, since
+// Windows reuses PIDs). A server started some other way is left alone.
+function stopServer(cb) {
+  const done = () => cb && cb();
+  const proc = serverProc;
+  const pid = proc ? proc.pid : readPid();
+  if (!pid || status === 'stopping') {
+    if (!pid) log('stop: no server started by this tray; leaving it alone');
+    done();
     return;
   }
 
-  const activeIniText = ini.serialize({
-    header: preset.header,
-    globalSection: preset.sections.get('*') || [],
-    modelSection: section,
-    modelSectionName: cfg.selected,
-    mmprojExistsCheck: fs.existsSync,
-    log: (line) => logStream.write(`${line}\n`),
-  });
-  fs.writeFileSync(`${activeIniPath}.tmp`, activeIniText);
-  fs.renameSync(`${activeIniPath}.tmp`, activeIniPath);
+  setStatus('stopping');
+  const args = ['/F', '/T', '/FI', `PID eq ${pid}`];
+  if (!proc && cfg) args.push('/FI', `IMAGENAME eq ${path.basename(cfg.serverExe)}`);
+  if (proc) proc.once('exit', done);
 
-  status = 'starting';
-  updateTray();
-
-  const args = [
-    '--models-preset', activeIniPath,
-    '--models-max', '1',
-    '--host', cfg.host,
-    '--port', String(cfg.port),
-  ];
-
-  logStream.write(`=== preset write ${cfg.selected} @ ${new Date().toISOString()} ===\n`);
-  logStream.write(`\n=== start ${new Date().toISOString()} ===\n${cfg.serverExe} ${args.join(' ')}\n`);
-
-  serverProc = spawn(cfg.serverExe, args, {
-    cwd: path.dirname(cfg.serverExe),
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  fs.writeFileSync(pidPath, String(serverProc.pid));
-  serverProc.stdout.on('data', (d) => logStream.write(d));
-  serverProc.stderr.on('data', (d) => logStream.write(d));
-  serverProc.on('exit', (code, sig) => {
-    logStream.write(`\n=== exit code=${code} sig=${sig} ${new Date().toISOString()} ===\n`);
-    serverProc = null;
-    try { fs.unlinkSync(pidPath); } catch {}
-    if (status !== 'stopping') status = 'stopped';
-    updateTray();
-  });
-  serverProc.on('error', (e) => {
-    logStream.write(`\nspawn error: ${e.message}\n`);
-    status = 'stopped';
-    serverProc = null;
-    updateTray();
+  execFile('taskkill.exe', args, (err) => {
+    if (proc) {
+      if (err) proc.kill();
+      return; // onExit() and done() run on the exit event
+    }
+    removePid();
+    setStatus('stopped');
+    done();
   });
 }
 
-function stopServer(cb) {
-  if (status === 'stopped' || status === 'stopping') { cb && cb(); return; }
-  status = 'stopping';
-  updateTray();
+function restartServer() {
+  stopServer(startServer);
+}
 
-  let targetPid = null;
-  if (serverProc && !serverProc.killed) targetPid = serverProc.pid;
-  else if (fs.existsSync(pidPath)) {
-    const p = parseInt(fs.readFileSync(pidPath, 'utf8'), 10);
-    if (Number.isFinite(p)) targetPid = p;
-  }
-
-  const finalize = () => {
-    // sweep any stray llama-server.exe bound to the port
-    execFile('taskkill.exe', ['/IM', 'llama-server.exe', '/T', '/F'],
-      () => { try { fs.unlinkSync(pidPath); } catch {} cb && cb(); });
+let quitting = false;
+function quit() {
+  if (quitting) return;
+  quitting = true;
+  const exit = () => {
+    try { if (systray) systray.process.kill(); } catch {}
+    process.exit(0);
   };
+  setTimeout(exit, 3000); // hard deadline if taskkill or the tray binary hangs
+  stopServer(() => {
+    if (!systray) { exit(); return; }
+    Promise.resolve(systray.kill(false)).catch(() => {}).then(exit);
+  });
+}
 
-  if (targetPid) {
-    execFile('taskkill.exe', ['/PID', String(targetPid), '/T', '/F'], finalize);
-  } else {
-    finalize();
+// -------- polling ------------------------------------------------------------
+async function poll() {
+  if (cfg) {
+    const alive = await isHealthy();
+    if (status === 'starting' && alive) status = 'running';
+    else if (status === 'stopped' && alive) status = 'running'; // started elsewhere
+    else if (status === 'running' && !alive && !serverProc) status = 'stopped';
+
+    if (status === 'running') {
+      const models = await fetchLoadedModels();
+      if (models) loadedModels = models; // keep the last answer on a transient error
+    } else {
+      loadedModels = [];
+    }
+    updateTray();
   }
+  setTimeout(poll, ((cfg && cfg.pollSeconds) || DEFAULTS.pollSeconds) * 1000);
 }
 
 // -------- tray UI ------------------------------------------------------------
-const MENU = {
-  status:  { title: 'Status: stopped', enabled: false },
-  sep1:    { title: '-' },
-  start:   { title: 'Start server',    enabled: true  },
-  stop:    { title: 'Stop server',     enabled: false },
-  restart: { title: 'Restart',         enabled: false },
-  sep2:    { title: '-' },
-  webui:   { title: 'Open WebUI',      enabled: true  },
-  log:     { title: 'Open log',        enabled: true  },
-  cfg:     { title: 'Open config',     enabled: true  },
-  reload:  { title: 'Reload config',   enabled: true  },
-  sepM:    { title: '-' },
-  model:   { title: 'Model: -',        enabled: false },
-  sep3:    { title: '-' },
-  exit:    { title: 'Exit (stop & quit)', enabled: true },
+const loadIcon = (name) => fs.readFileSync(path.join(__dirname, name)).toString('base64');
+const ICON = {
+  stopped:  loadIcon('icon-stopped.ico'),
+  starting: loadIcon('icon-starting.ico'),
+  running:  loadIcon('icon-running.ico')
 };
-const ORDER = ['status','sep1','start','stop','restart','sep2','webui','log','cfg','reload','sepM','model','sep3','exit'];
 
-const items = ORDER.map((k) => ({ ...MENU[k], checked: false }));
-const idx = Object.fromEntries(ORDER.map((k, i) => [k, i]));
-
-let currentIcon = 'stopped';
-let respawning = false;
-let respawnPending = false;
-
-function iconForStatus(s) {
-  if (s === 'running') return 'running';
-  if (s === 'starting' || s === 'stopping') return 'starting';
-  return 'stopped';
+function iconFor(s) {
+  if (s === 'running' || s === 'stopped') return s;
+  return 'starting'; // starting and stopping share the amber icon
 }
 
-function attachClickHandler(st) {
-  st.onClick((action) => {
-    switch (action.seq_id) {
-      case idx.start:   startServer(); break;
-      case idx.stop:    stopServer(); break;
-      case idx.restart: stopServer(() => setTimeout(startServer, 800)); break;
-      case idx.webui:   execFile('cmd.exe', ['/c', 'start', '', webUrl()]); break;
-      case idx.log:     execFile('notepad.exe', [logPath]); break;
-      case idx.cfg:     execFile('notepad.exe', [cfgPath]); break;
-      case idx.reload:
-        try {
-          loadCfgAndPreset();
-          if (cfgValid) {
-            logStream.write(`=== reload @ ${new Date().toISOString()} selected=${cfg.selected} sections=${preset.sections.size} ===\n`);
-          } else {
-            logStream.write(`=== reload @ ${new Date().toISOString()} failed ===\n`);
-          }
-          updateTray();
-        } catch (e) {
-          logStream.write(`reload error: ${e.message}\n`);
-        }
-        break;
-      case idx.exit:
-        // Hard, deterministic shutdown. stopServer() and systray.kill() run
-        // fire-and-forget; a fixed 1.5s deadline then calls process.exit(0)
-        // unconditionally, force-killing the binary first if it is still up.
-        stopServer();
-        if (systray) Promise.resolve(systray.kill(false)).catch(() => {});
-        setTimeout(() => {
-          try { systray && systray.process && systray.process.kill(); } catch {}
-          process.exit(0);
-        }, 1500);
-        break;
-    }
-  });
+const MENU = [
+  { key: 'status',  title: 'Status: stopped', enabled: false },
+  { key: 'model',   title: 'Model: -',        enabled: false },
+  { key: 'sep1',    ...SysTray.separator },
+  { key: 'start',   title: 'Start server',    enabled: true,  action: startServer },
+  { key: 'stop',    title: 'Stop server',     enabled: false, action: () => stopServer() },
+  { key: 'restart', title: 'Restart server',  enabled: false, action: restartServer },
+  { key: 'sep2',    ...SysTray.separator },
+  { key: 'webui',   title: 'Open WebUI',      enabled: true,  action: openWebUi },
+  { key: 'log',     title: 'Open log',        enabled: true,  action: () => openInNotepad(logPath) },
+  { key: 'config',  title: 'Edit config',     enabled: true,  action: () => openInNotepad(cfgPath) },
+  { key: 'models',  title: 'Edit models',     enabled: true,  action: () => openInNotepad(presetPath) },
+  { key: 'sep3',    ...SysTray.separator },
+  { key: 'exit',    title: 'Exit (stop & quit)', enabled: true, action: quit }
+];
+const items = MENU.map(({ key, action, ...item }) => ({ checked: false, tooltip: '', ...item }));
+const idx = Object.fromEntries(MENU.map((m, i) => [m.key, i]));
+
+function openWebUi() {
+  if (cfg) execFile('cmd.exe', ['/c', 'start', '', baseUrl()]);
+}
+
+function openInNotepad(file) {
+  execFile('notepad.exe', [file]);
+}
+
+function statusText() {
+  return configError ? 'Status: config error (see log)' : `Status: ${status}`;
+}
+
+function modelText() {
+  if (status !== 'running') return 'Model: -';
+  return `Model: ${loadedModels.length > 0 ? loadedModels.join(', ') : '(none loaded)'}`;
 }
 
 function spawnSystray(iconKey) {
   const st = new SysTray({
-    menu: {
-      icon: ICON[iconKey],
-      isTemplateIcon: false,
-      title: '',
-      tooltip: 'llama.cpp tray',
-      items,
-    },
+    menu: { icon: ICON[iconKey], isTemplateIcon: false, title: '', tooltip: 'llama.cpp tray', items },
     debug: false,
-    copyDir: false,
+    copyDir: false
   });
-  return st.ready().then(() => { attachClickHandler(st); return st; });
+  return st.ready().then(() => {
+    st.onClick((a) => {
+      const entry = MENU[a.seq_id];
+      if (entry && entry.action) entry.action();
+    });
+    return st;
+  });
 }
 
+// Only update-item is sent: the Windows tray binary appends an update-menu
+// payload to the existing menu instead of replacing it, duplicating every item.
 function pushItemUpdates() {
   if (!systray) return;
-  systray.sendAction({
+  const update = (key, changes) => systray.sendAction({
     type: 'update-item',
-    item: { ...items[idx.status], title: `Status: ${status}` },
-    seq_id: idx.status,
+    item: { ...items[idx[key]], ...changes },
+    seq_id: idx[key]
   });
-  systray.sendAction({
-    type: 'update-item',
-    item: { ...items[idx.model], title: `Model: ${activeModelLabel()}` },
-    seq_id: idx.model,
-  });
-  const enable = (k, v) => systray.sendAction({
-    type: 'update-item',
-    item: { ...items[idx[k]], enabled: v },
-    seq_id: idx[k],
-  });
-  enable('start',   status === 'stopped');
-  enable('stop',    status === 'running' || status === 'starting');
-  enable('restart', status === 'running');
+  update('status',  { title: statusText() });
+  update('model',   { title: modelText() });
+  // Stop and Restart need a server this tray owns (see stopServer).
+  const owned = serverProc !== null || readPid() !== null;
+  update('start',   { enabled: status === 'stopped' });
+  update('stop',    { enabled: owned && (status === 'starting' || status === 'running') });
+  update('restart', { enabled: owned && status === 'running' });
 }
 
-async function respawnForIcon() {
-  if (respawning) { respawnPending = true; return; }
+// The icon is part of the menu, and update-menu duplicates items (see above),
+// so changing the icon means killing the tray binary and starting a new one.
+let currentIcon = 'stopped';
+let respawning = false;
+
+async function updateTray() {
+  if (respawning) return; // the running loop below picks up the latest status
+  if (iconFor(status) === currentIcon) { pushItemUpdates(); return; }
   respawning = true;
   try {
-    while (true) {
-      const wantIcon = iconForStatus(status);
-      if (wantIcon === currentIcon && systray) break;
+    while (iconFor(status) !== currentIcon) {
       const old = systray;
       systray = null;
       if (old) { try { await old.kill(false); } catch {} }
-      currentIcon = wantIcon;
-      systray = await spawnSystray(wantIcon);
-      pushItemUpdates();
-      if (!respawnPending) break;
-      respawnPending = false;
+      currentIcon = iconFor(status);
+      systray = await spawnSystray(currentIcon);
     }
+    pushItemUpdates();
   } finally {
     respawning = false;
   }
 }
 
-function updateTray() {
-  if (!systray && !respawning) return;
-  if (iconForStatus(status) !== currentIcon) {
-    // kill+respawn the systray binary so menu.icon reflects current status.
-    // update-menu would update the icon but appends items into a parallel
-    // buffer (Fix-6), so the only quirk-free path is to rebuild the binary.
-    // pushItemUpdates() runs after the new binary is ready.
-    respawnForIcon();
-    return;
-  }
-  pushItemUpdates();
-}
+// -------- boot ---------------------------------------------------------------
+process.on('SIGINT', quit);
+process.on('SIGTERM', quit);
+process.on('uncaughtException', (e) => log(`\n[uncaught] ${e.stack || e}`));
 
-spawnSystray(currentIcon).then((st) => {
+cfg = loadConfig();
+spawnSystray(currentIcon).then(async (st) => {
   systray = st;
-
-  // polling — disabled until cfgValid; nothing else can sensibly run without a port
-  if (cfgValid) {
-    setInterval(async () => {
-      const alive = await testHealth();
-      const procAlive = serverProc && !serverProc.killed;
-      switch (status) {
-        case 'starting': if (alive) status = 'running';
-                         else if (!procAlive) status = 'stopped'; break;
-        case 'running':  if (!alive && !procAlive) status = 'stopped'; break;
-        case 'stopping': if (!alive && !procAlive) status = 'stopped'; break;
-        case 'stopped':  if (alive) status = 'running'; break; // external server
-      }
-      if (status === 'running') {
-        try { lastLoadedModel = await fetchLoadedModel(); } catch {}
-      }
-      updateTray();
-    }, (cfg.pollSeconds || 3) * 1000);
-
-    // initial state detect
-    testHealth().then((alive) => {
-      if (alive) status = 'running';
-      else if (cfg.autoStart) startServer();
-      updateTray();
-    });
-  } else {
-    updateTray();
+  if (cfg) {
+    if (await isHealthy()) status = 'running';
+    else if (cfg.autoStart) startServer();
   }
-});
-
-// process.on('exit') intentionally absent — stopServer() is async and the exit
-// listener runs synchronously, so taskkill execFile would never start. The
-// SIGINT/SIGTERM and the explicit Exit menu both wire stopServer → process.exit
-// correctly.
-process.on('SIGINT',  () => { stopServer(() => process.exit(0)); });
-process.on('SIGTERM', () => { stopServer(() => process.exit(0)); });
-process.on('uncaughtException', (e) => {
-  logStream.write(`\n[uncaught] ${e.stack || e}\n`);
+  updateTray();
+  setTimeout(poll, ((cfg && cfg.pollSeconds) || DEFAULTS.pollSeconds) * 1000);
 });
