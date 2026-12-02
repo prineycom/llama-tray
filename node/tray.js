@@ -239,7 +239,7 @@ const MENU = [
   { key: 'config',  title: 'Edit config',     enabled: true,  action: () => openInNotepad(cfgPath) },
   { key: 'models',  title: 'Edit models',     enabled: true,  action: () => openInNotepad(presetPath) },
   { key: 'sep3',    ...SysTray.separator },
-  { key: 'exit',    title: 'Exit (stop & quit)', enabled: true, action: quit }
+  { key: 'exit',    title: 'Exit', enabled: true, action: quit }
 ];
 const items = MENU.map(({ key, action, ...item }) => ({ checked: false, tooltip: '', ...item }));
 const idx = Object.fromEntries(MENU.map((m, i) => [m.key, i]));
