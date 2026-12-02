@@ -1,7 +1,4 @@
-' Silent launcher for the llama.cpp tray (Node.js version)
-Set sh  = CreateObject("WScript.Shell")
+' Silent launcher: runs node/tray.js with no console window.
 Set fso = CreateObject("Scripting.FileSystemObject")
-scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
-nodeDir   = scriptDir & "\node"
-cmd = "cmd /c cd /d """ & nodeDir & """ && node tray.js"
-sh.Run cmd, 0, False
+tray = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "node\tray.js")
+CreateObject("WScript.Shell").Run "node """ & tray & """", 0, False

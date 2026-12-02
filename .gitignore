@@ -1,21 +1,17 @@
 # Node.js
 node_modules/
 npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
 
 # Runtime artifacts
 server.log
+server.log.old
 server.pid
 *.tmp
-config.json.tmp
-active.ini
 
 # OS
-.DS_Store
 Thumbs.db
+.DS_Store
 
 # Editors
 .vscode/
 .idea/
-*.swp

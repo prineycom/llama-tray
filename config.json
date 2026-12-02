@@ -1,9 +1,7 @@
 {
   "serverExe": "E:/AI/llama.cpp/bin/llama-server.exe",
-  "host": "0.0.0.0",
+  "host": "127.0.0.1",
   "port": 8080,
-  "autoStart": true,
-  "pollSeconds": 3,
-  "presetPath": "./models.ini",
-  "selected": "qwen3.6-35b-a3b"
+  "autoStart": false,
+  "pollSeconds": 3
 }
