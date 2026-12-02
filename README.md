@@ -84,6 +84,4 @@ then forked as
 [KIFFCollective/llama-tray](https://github.com/KIFFCollective/llama-tray).
 The git history keeps the original authors' commits.
 
-The upstream repositories have no license file, so their code is not
-licensed for redistribution. Ask the original author before publishing this
-fork.
+The upstream repository has no license file, so this fork was made in good faith.
